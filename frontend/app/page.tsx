@@ -17,8 +17,47 @@ type DocumentRow = {
   created_at: string;
   processed_at?: string | null;
 };
-type Citation = { page: number; excerpt: string };
-type Answer = { question: string; answer: string; citations: Citation[] };
+type Source = { document_id: number; filename: string; page: number; excerpt: string; matched_by: string[] };
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  reasoning?: string | null;
+  sources?: Source[];
+  searchQuery?: string | null;
+  tool?: string | null;
+  pending?: boolean;
+  error?: string;
+};
+type SessionRow = { session_id: string; title: string; updated_at: string };
+
+let localId = 0;
+const nextId = () => `local-${++localId}`;
+
+/** Parse a fetch() body as Server-Sent Events, calling onEvent for each complete event. */
+async function readEventStream(response: Response, onEvent: (event: string, data: any) => void) {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      const raw = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let event = "message";
+      const dataLines: string[] = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length) onEvent(event, JSON.parse(dataLines.join("\n")));
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
+}
 
 export default function Home() {
   const [file, setFile] = useState<File | null>(null);
@@ -28,11 +67,47 @@ export default function Home() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [askError, setAskError] = useState("");
   const [asking, setAsking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeDocumentRef = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const threadEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { threadEndRef.current?.scrollIntoView({ block: "nearest" }); }, [messages]);
+
+  const resetChat = useCallback(() => {
+    abortRef.current?.abort();
+    setMessages([]);
+    setSessionId(null);
+    setSessions([]);
+    setAskError("");
+  }, []);
+
+  const loadSession = useCallback(async (id: string) => {
+    const response = await fetch(`${API}/sessions/${id}/messages`);
+    if (!response.ok) return;
+    const rows = await response.json();
+    setSessionId(id);
+    setAskError("");
+    setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources })));
+  }, []);
+
+  const loadSessions = useCallback(async (documentId: number, openLatest: boolean) => {
+    try {
+      const response = await fetch(`${API}/documents/${documentId}/sessions`);
+      if (!response.ok) return;
+      const rows: SessionRow[] = await response.json();
+      if (activeDocumentRef.current !== documentId) return;
+      setSessions(rows);
+      if (openLatest && rows.length) await loadSession(rows[0].session_id);
+    } catch {
+      // Chat history is optional; asking still works without it.
+    }
+  }, [loadSession]);
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -56,8 +131,7 @@ export default function Home() {
     setResult(null);
     setError("");
     setPhase("idle");
-    setAnswer(null);
-    setAskError("");
+    resetChat();
   }
 
   const openDocument = useCallback(async (documentId: number) => {
@@ -73,8 +147,8 @@ export default function Home() {
       setResult(document);
       setError(document.error ?? "");
       setPhase(document.status === "completed" ? "done" : document.status === "failed" ? "error" : document.status === "processing" ? "processing" : "idle");
-      setAnswer(null);
-      setAskError("");
+      resetChat();
+      if (document.status === "completed") void loadSessions(documentId, true);
       if (document.status === "processing") {
         for (let attempt = 0; attempt < 180; attempt++) {
           await new Promise((resolve) => window.setTimeout(resolve, 2000));
@@ -106,7 +180,7 @@ export default function Home() {
       setError(cause instanceof Error ? cause.message : "Could not load this document.");
       setPhase("error");
     }
-  }, [refreshDocuments]);
+  }, [refreshDocuments, resetChat, loadSessions]);
 
   useEffect(() => {
     let active = true;
@@ -124,7 +198,7 @@ export default function Home() {
     setResult(null);
     setSelectedId(null);
     activeDocumentRef.current = null;
-    setAnswer(null);
+    resetChat();
     setPhase("uploading");
     try {
       const body = new FormData();
@@ -163,24 +237,61 @@ export default function Home() {
 
   async function askQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedId || !question.trim() || asking) return;
+    const text = question.trim();
+    if (!selectedId || !text || asking) return;
+    const documentId = selectedId;
+    const assistantId = nextId();
+    const update = (patch: (message: ChatMessage) => ChatMessage) =>
+      setMessages((all) => all.map((m) => (m.id === assistantId ? patch(m) : m)));
+
     setAsking(true);
-    setAnswer(null);
     setAskError("");
+    setQuestion("");
+    setMessages((all) => [...all,
+      { id: nextId(), role: "user", content: text },
+      { id: assistantId, role: "assistant", content: "", reasoning: "", pending: true }]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const response = await fetch(`${API}/documents/${selectedId}/ask`, {
+      const response = await fetch(`${API}/documents/${documentId}/ask/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: question.trim() }),
+        body: JSON.stringify({ question: text, session_id: sessionId }),
+        signal: controller.signal,
       });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.detail ?? "Could not answer this question.");
-      setAnswer(payload);
+      if (!response.ok || !response.body) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.detail ?? "Could not answer this question.");
+      }
+      await readEventStream(response, (event, data) => {
+        if (event === "meta") {
+          setSessionId(data.session_id);
+          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool }));
+        } else if (event === "thought") {
+          update((m) => ({ ...m, reasoning: (m.reasoning ?? "") + data.text }));
+        } else if (event === "token") {
+          update((m) => ({ ...m, content: m.content + data.text }));
+        } else if (event === "error") {
+          update((m) => ({ ...m, error: data.detail ?? "Could not answer this question." }));
+        }
+      });
+      update((m) => ({ ...m, pending: false, content: m.content.trim() }));
+      if (activeDocumentRef.current === documentId) void loadSessions(documentId, false);
     } catch (cause) {
-      setAskError(cause instanceof Error ? cause.message : "Could not answer this question.");
+      const stopped = controller.signal.aborted;
+      update((m) => ({ ...m, pending: false, error: stopped ? undefined : (cause instanceof Error ? cause.message : "Could not answer this question."), content: m.content + (stopped ? " [stopped]" : "") }));
     } finally {
+      abortRef.current = null;
       setAsking(false);
     }
+  }
+
+  function newChat() {
+    abortRef.current?.abort();
+    setMessages([]);
+    setSessionId(null);
+    setAskError("");
   }
 
   async function retryProcessing() {
@@ -259,14 +370,59 @@ export default function Home() {
       </section>
       {result?.status === "completed" && selectedId && (
         <section className="panel ask-panel" aria-label="Ask this document">
-          <div className="panel-heading"><div><span className="step">STEP 03 · DEEP READER</span><h2>Ask this document</h2></div><span className="file-kind">CITED ANSWERS</span></div>
+          <div className="panel-heading">
+            <div><span className="step">STEP 03 · DEEP READER</span><h2>Chat with this document</h2></div>
+            <div className="chat-controls">
+              {sessions.length > 0 && (
+                <select aria-label="Previous chats" value={sessionId ?? ""} onChange={(event) => event.target.value ? void loadSession(event.target.value) : newChat()} disabled={asking}>
+                  <option value="">New chat</option>
+                  {sessions.map((s) => <option key={s.session_id} value={s.session_id}>{s.title}</option>)}
+                </select>
+              )}
+              <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
+            </div>
+          </div>
+          <div className="thread" aria-live="polite">
+            {messages.length === 0 && <p className="thread-empty">Ask anything about this document. Follow-up questions remember the conversation.</p>}
+            {messages.map((m) => m.role === "user" ? (
+              <div className="bubble user" key={m.id}>{m.content}</div>
+            ) : (
+              <div className="bubble assistant" key={m.id}>
+                {(m.tool || (m.searchQuery && m.pending)) && (
+                  <div className="trace">{m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
+                )}
+                {m.reasoning ? (
+                  <details className="reasoning" open={m.pending && !m.content}>
+                    <summary>{m.pending && !m.content ? "Thinking…" : "Reasoning"}</summary>
+                    <p>{m.reasoning.trim()}</p>
+                  </details>
+                ) : null}
+                {m.content ? <p className="answer-text">{m.content}{m.pending && <span className="caret" />}</p>
+                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages…</span></div> : null}
+                {m.error && <p className="ask-error" role="alert">{m.error}</p>}
+                {!!m.sources?.length && (
+                  <div className="source-badges">
+                    {m.sources.map((s, i) => (
+                      <a className="source-badge" key={`${s.page}-${i}`} href={`${API}/documents/${s.document_id}/file#page=${s.page}`} target="_blank" rel="noreferrer" title={`${s.excerpt}${s.excerpt.length >= 240 ? "…" : ""}\n\nMatched by: ${s.matched_by.join(" + ")}`}>
+                        <span className="badge-page">p.{s.page}</span><span className="badge-file">{s.filename}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div ref={threadEndRef} />
+          </div>
           <form className="question-form" onSubmit={askQuestion}>
-            <label className="question-label" htmlFor="document-question">What would you like to know?</label>
-            <div className="question-row"><input id="document-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. What is the total amount due?" maxLength={1000} /><button className="ask-button" type="submit" disabled={!question.trim() || asking}>{asking ? "Searching…" : "Ask question"}<span aria-hidden="true">↗</span></button></div>
+            <label className="question-label" htmlFor="document-question">{messages.length ? "Ask a follow-up" : "What would you like to know?"}</label>
+            <div className="question-row">
+              <input id="document-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. What is the total amount due?" maxLength={1000} autoComplete="off" />
+              {asking
+                ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()}>Stop<span aria-hidden="true">■</span></button>
+                : <button className="ask-button" type="submit" disabled={!question.trim()}>Send<span aria-hidden="true">↗</span></button>}
+            </div>
           </form>
-          {asking && <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages and drafting an answer…</span></div>}
           {askError && <p className="ask-error" role="alert">{askError}</p>}
-          {answer && <div className="answer-block" aria-live="polite"><span className="step">ANSWER</span><p>{answer.answer}</p><div className="citation-list"><span className="step">SOURCES</span>{answer.citations.map((citation, index) => <div className="citation" key={`${citation.page}-${index}`}><span>PAGE {citation.page}</span><p>{citation.excerpt}{citation.excerpt.length >= 240 ? "…" : ""}</p></div>)}</div></div>}
         </section>
       )}
       <section className="panel history-panel">

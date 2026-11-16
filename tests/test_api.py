@@ -151,41 +151,6 @@ def test_process_marks_failed_when_queue_unavailable(client, monkeypatch):
         assert db.get(models.Document, doc_id).status == "failed"
 
 
-# --- ask: re-index fallback uses OCR-capable extraction -----------------------
-
-def test_ask_fallback_reindexes_with_ocr_extraction(client, monkeypatch):
-    doc_id = add_document(status="completed")
-    with SessionLocal() as db:
-        key = db.get(models.Document, doc_id).object_key
-    Path(main.storage_path, key).write_bytes(PDF)
-
-    extracted_with = []
-    monkeypatch.setattr(main, "extract_pdf_page_texts",
-                        lambda data: extracted_with.append(data) or ["Scanned invoice total is 42 dollars."])
-    monkeypatch.setattr(main, "embed_texts", lambda texts, prefix: [[0.0] * main.EMBEDDING_SIZE for _ in texts])
-
-    stored = []
-    def fake_qdrant(method, path, **kwargs):
-        if path.endswith("/points/query"):
-            return {"result": {"points": stored}}
-        if method == "PUT":
-            stored.extend({"payload": p["payload"]} for p in kwargs["json"]["points"])
-        return {}
-    monkeypatch.setattr(main, "qdrant_request", fake_qdrant)
-
-    class FakeResponse:
-        def raise_for_status(self):
-            pass
-        def json(self):
-            return {"response": "The total is 42 dollars [Page 1]."}
-    monkeypatch.setattr(main.requests, "post", lambda *a, **k: FakeResponse())
-
-    r = client.post(f"/documents/{doc_id}/ask", json={"question": "What is the total?"})
-    assert r.status_code == 200, r.text
-    assert extracted_with == [PDF]
-    assert r.json()["citations"][0]["page"] == 1
-
-
 def test_ask_requires_completed_document(client):
     doc_id = add_document(status="uploaded")
     r = client.post(f"/documents/{doc_id}/ask", json={"question": "anything?"})

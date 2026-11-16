@@ -39,6 +39,17 @@ The script calls only your local API and writes a report to `evaluation/report.j
 
 The API and worker run inside Docker, which avoids host Python package restrictions. Tesseract OCR runs locally inside those containers. Redis carries background jobs; PostgreSQL stores document state; Qdrant stores vectors. Both API and worker connect to Ollama at `host.docker.internal:11434`. If processing cannot reach Ollama, the Ollama server must be configured to listen on an address reachable from Docker Desktop.
 
+## How a question is answered
+
+1. **Plan:** for follow-ups, a fast Ollama call rewrites the question into a standalone search query using the chat history (rewrites that add new facts or numbers are rejected). Questions about the workspace itself ("how many documents have I uploaded?") call the `get_document_list` tool instead.
+2. **Retrieve (hybrid, multi-query):** the original question and the rewrite each run through Qdrant vector search and BM25 keyword search over page chunks stored in Postgres. All rankings are merged with reciprocal rank fusion, so exact identifiers (invoice numbers, dates) and paraphrases both match.
+3. **Answer (streamed):** Ollama gets a strict system prompt, the last 6 chat messages and the top excerpts. It writes its reasoning in `<thought>` and the reply in `<answer>`. The API streams both as Server-Sent Events from `POST /documents/{id}/ask/stream`, and the UI shows reasoning in a collapsible section.
+4. **Cite:** every answer lists its sources as page badges. Clicking one opens the PDF at that page (`GET /documents/{id}/file#page=N`).
+
+Chats are saved per document (`GET /documents/{id}/sessions`, `GET /sessions/{id}/messages`). `POST /documents/{id}/ask` returns the same answer as one JSON response (used by `scripts/evaluate_qa.py`).
+
+Settings (environment variables): `OLLAMA_FAST_MODEL` (planner model, defaults to `OLLAMA_MODEL`), `QUERY_REWRITE`, `ENABLE_TOOLS`, `SHOW_REASONING` (all default `true`), `HISTORY_MESSAGES` (6) and `RETRIEVAL_TOP_K` (5). Answer quality is limited by the model: `llama3.2:3b` is fast but can misread documents; a larger local model such as `llama3.1:8b` reads them more reliably.
+
 ## Run the tests
 
 The unit tests use SQLite and stub out Ollama and Qdrant, so the stack does not need to be running. Run them inside the API image, which already has every dependency:
