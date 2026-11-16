@@ -72,6 +72,8 @@ During processing, each page is checked for embedded images and for charts drawn
 
 ## Voice
 
+Voice is **optional** because the speech service holds about 1.6 GB of RAM. Start it with `.\start.ps1 -Voice` or `docker compose --profile voice up -d`, and stop it with `docker compose stop speech`. The 🎙 and 🔊 buttons appear within 30 seconds of voice becoming ready and disappear when it stops.
+
 The 🎙 button records a question in the browser; the API forwards the audio to a local [Speaches](https://github.com/speaches-ai/speaches) container (`speech` service), where faster-whisper (`Systran/faster-whisper-small`) transcribes it. The question is sent automatically and its answer is read aloud. Any answer can be played with 🔊 Listen (Kokoro, voice `af_heart`). Citation markers are read as "(page N)". Models download once into the `speech_models` volume. Audio never leaves your machine.
 
 ## Reliability and safety
