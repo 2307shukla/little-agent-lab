@@ -1,0 +1,135 @@
+{
+  "document": "evaluation/fixtures/northstar_handbook.pdf",
+  "note": "Cases use --document-id (the uploaded handbook) unless they set document_id. The two invoice cases expect sample_invoice.pdf as document 1.",
+  "cases": [
+    {
+      "question": "How many days of paid annual leave do employees get?",
+      "expected_pages": [
+        2
+      ],
+      "expected_terms": [
+        "22"
+      ]
+    },
+    {
+      "question": "Can unused vacation days be carried over, and until when?",
+      "expected_pages": [
+        2
+      ],
+      "expected_terms": [
+        "5",
+        "March 31"
+      ]
+    },
+    {
+      "question": "How long is parental leave?",
+      "expected_pages": [
+        2
+      ],
+      "expected_terms": [
+        "16 weeks"
+      ]
+    },
+    {
+      "question": "What is the per diem for international travel?",
+      "expected_pages": [
+        3
+      ],
+      "expected_terms": [
+        "90"
+      ]
+    },
+    {
+      "question": "Which form do I use to claim expenses?",
+      "expected_pages": [
+        3
+      ],
+      "expected_terms": [
+        "EXP-14"
+      ]
+    },
+    {
+      "question": "What are the core collaboration hours?",
+      "expected_pages": [
+        4
+      ],
+      "expected_terms": [
+        "Pacific"
+      ]
+    },
+    {
+      "question": "How much is the home office stipend?",
+      "expected_pages": [
+        4
+      ],
+      "expected_terms": [
+        "500"
+      ]
+    },
+    {
+      "question": "How soon must equipment be returned after leaving?",
+      "expected_pages": [
+        4
+      ],
+      "expected_terms": [
+        "14 days"
+      ]
+    },
+    {
+      "question": "What should I do if my laptop is stolen?",
+      "expected_pages": [
+        5
+      ],
+      "expected_terms": [
+        "4410",
+        "24 hours"
+      ]
+    },
+    {
+      "question": "When are performance reviews held?",
+      "expected_pages": [
+        6
+      ],
+      "expected_terms": [
+        "June",
+        "December"
+      ]
+    },
+    {
+      "question": "What is the policy number of this handbook?",
+      "expected_pages": [
+        1
+      ],
+      "expected_terms": [
+        "HB-2026-07"
+      ]
+    },
+    {
+      "question": "Which company provides dental insurance?",
+      "expected_pages": [],
+      "expected_terms": [
+        "cannot find"
+      ]
+    },
+    {
+      "question": "Who issued invoice DEMO-2026-014?",
+      "document_id": 1,
+      "expected_pages": [
+        1
+      ],
+      "expected_terms": [
+        "Northstar"
+      ]
+    },
+    {
+      "question": "Who is the invoice billed to?",
+      "document_id": 1,
+      "expected_pages": [
+        1
+      ],
+      "expected_terms": [
+        "Cedar Grove"
+      ]
+    }
+  ]
+}

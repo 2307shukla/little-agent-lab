@@ -21,7 +21,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import models
+from . import models, reranker, tracing
 from .assistant import (HISTORY_MESSAGES, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -170,6 +170,8 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     add_missing_columns()
     os.makedirs(storage_path, exist_ok=True)
+    tracing.setup()
+    reranker.warm_up_in_background()
     last_error = None
     for attempt in range(12):
         try:
@@ -200,7 +202,7 @@ def get_db():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "reranker": reranker.status(), "tracing": bool(tracing.PHOENIX_ENDPOINT)}
 
 @app.get("/documents")
 def list_documents(db: Session = Depends(get_db)):
@@ -397,7 +399,8 @@ def keyword_search(chunks: list[models.DocumentChunk], query: str) -> list[Passa
     return [Passage(chunks[i].page, chunks[i].chunk_index, chunks[i].text) for i, _ in ranked]
 
 
-def retrieve_passages(doc: models.Document, queries: list[str], db: Session) -> list[Passage]:
+def retrieve_passages(doc: models.Document, queries: list[str], db: Session,
+                      limit: int = RETRIEVAL_TOP_K) -> list[Passage]:
     """Hybrid, multi-query search: every query runs through vector and keyword search and
     all rankings are merged with RRF. Searching with the original question as well as the
     rewrite means a poor rewrite can only add candidates, never lose the right one.
@@ -414,7 +417,35 @@ def retrieve_passages(doc: models.Document, queries: list[str], db: Session) -> 
     rankings = [("semantic", first), ("keyword", keyword_search(chunks, queries[0]))]
     for query in queries[1:]:
         rankings += [("semantic", semantic_search(doc.id, query)), ("keyword", keyword_search(chunks, query))]
-    return reciprocal_rank_fusion(*rankings, limit=RETRIEVAL_TOP_K)
+    return reciprocal_rank_fusion(*rankings, limit=limit)
+
+
+def select_context(doc: models.Document, question: str, search_query: str, db: Session,
+                   parent=None) -> list[Passage]:
+    """Hybrid search for recall, then cross-encoder reranking for precision."""
+    use_reranker = reranker.RERANKER_ENABLED
+    queries = list(dict.fromkeys([question, search_query]))
+    span = tracing.start("retrieve", "RETRIEVER", parent, input_value=queries)
+    try:
+        candidates = retrieve_passages(doc, queries, db,
+                                       limit=reranker.RERANK_CANDIDATES if use_reranker else RETRIEVAL_TOP_K)
+        tracing.set_documents(span, "retrieval.documents", candidates)
+        tracing.finish(span, output=f"{len(candidates)} candidates")
+    except Exception as exc:
+        tracing.finish(span, error=exc)
+        raise
+    if not use_reranker:
+        return candidates
+
+    span = tracing.start("rerank", "RERANKER", parent, input_value=search_query,
+                         **{"reranker.query": search_query, "reranker.model_name": reranker.RERANKER_MODEL,
+                            "reranker.top_k": reranker.RERANK_TOP_K})
+    tracing.set_documents(span, "reranker.input_documents", candidates)
+    kept, ran = reranker.rerank(search_query, candidates)
+    tracing.set_documents(span, "reranker.output_documents", kept)
+    span.set_attribute("reranker.applied", ran)
+    tracing.finish(span, output=f"kept {len(kept)} of {len(candidates)}" + ("" if ran else " (reranker unavailable)"))
+    return kept
 
 
 def format_sources(doc: models.Document, passages: list[Passage]) -> list[dict]:
@@ -425,6 +456,7 @@ def format_sources(doc: models.Document, passages: list[Passage]) -> list[dict]:
         "excerpt": passage.text[:240],
         "matched_by": sorted(set(passage.matched_by)),
         "score": round(passage.score, 4),
+        "rerank_score": round(passage.rerank_score, 4) if passage.rerank_score is not None else None,
     } for passage in passages]
 
 
@@ -536,25 +568,44 @@ class PreparedAnswer:
     messages: list[dict]
 
 
-def prepare_answer(doc: models.Document, request: AskRequest, db: Session) -> PreparedAnswer:
+def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=None) -> PreparedAnswer:
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Question cannot be blank")
     session = open_session(doc, request.session_id, question, db)
     history = load_history(session.id, db)
     save_message(db, session, "user", question)
+    if root is not None:
+        root.set_attribute("session.id", session.id)
+        root.set_attribute("chat.history_messages", len(history))
 
-    plan = plan_question(question, history, run_tool=lambda name: document_list_tool(db))
+    plan = plan_question(question, history, run_tool=lambda name: document_list_tool(db), parent=root)
     if plan.tool_result is not None:
         context = f'<tool_result name="{plan.tool_name}">\n{plan.tool_result}\n</tool_result>'
         sources: list[dict] = []
     else:
-        passages = retrieve_passages(doc, [question, plan.search_query], db)
+        passages = select_context(doc, question, plan.search_query, db, parent=root)
         if not passages:
             raise HTTPException(status_code=409, detail="This document has no indexed text. Reprocess it before asking questions.")
         context = excerpts_block(passages)
         sources = format_sources(doc, passages)
     return PreparedAnswer(session, plan, sources, build_answer_messages(question, history, context))
+
+
+def start_ask_trace(doc: models.Document, request: AskRequest, streaming: bool):
+    return tracing.start("ask", "CHAIN", input_value=request.question.strip(),
+                         **{"document.id": doc.id, "document.filename": doc.filename, "ask.streaming": streaming})
+
+
+def trace_answer(root, prepared: PreparedAnswer, answer: str, reasoning: str | None, stats: dict,
+                 error: BaseException | None = None) -> None:
+    """Record the answer LLM call as a child span; Ollama's counters give token usage."""
+    span = tracing.start("answer", "LLM", root, input_value=prepared.messages[-1]["content"])
+    output = (f"<thought>{reasoning}</thought>\n" if reasoning else "") + answer
+    tracing.set_llm(span, OLLAMA_MODEL, prepared.messages, output, stats)
+    if stats.get("total_duration"):
+        span.set_attribute("llm.ollama_total_ms", round(stats["total_duration"] / 1e6))
+    tracing.finish(span, output=answer, error=error)
 
 
 def dependency_error(exc: Exception) -> HTTPException:
@@ -577,19 +628,26 @@ def split_reasoning(tokens) -> tuple[str, str | None]:
 @app.post("/documents/{document_id}/ask")
 def ask_document(document_id: int, request: AskRequest, db: Session = Depends(get_db)):
     doc = get_completed_document(document_id, db)
+    root = start_ask_trace(doc, request, streaming=False)
+    prepared, stats = None, {}
     try:
-        prepared = prepare_answer(doc, request, db)
-        answer, reasoning = split_reasoning(stream_chat_tokens(prepared.messages))
+        prepared = prepare_answer(doc, request, db, root)
+        answer, reasoning = split_reasoning(stream_chat_tokens(prepared.messages, stats))
+        trace_answer(root, prepared, answer, reasoning, stats)
         if not answer:
             raise AssistantError("Ollama returned an empty answer.")
         save_message(db, prepared.session, "assistant", answer, reasoning, prepared.sources)
-    except HTTPException:
+        tracing.finish(root, output=answer)
+    except HTTPException as exc:
+        tracing.finish(root, error=str(exc.detail))
         raise
     except (AssistantError, requests.RequestException) as exc:
         print(f"Document question dependency failed: {type(exc).__name__}: {exc}")
+        tracing.finish(root, error=exc)
         raise dependency_error(exc) from exc
     except Exception as exc:
         print(f"Document question failed for id={document_id}: {type(exc).__name__}: {exc}")
+        tracing.finish(root, error=exc)
         raise HTTPException(status_code=500, detail="Could not answer this question") from exc
     return {
         "document_id": document_id,
@@ -626,8 +684,11 @@ def ask_document_stream(document_id: int, request: AskRequest):
         parts: dict[str, list[str]] = {"thought": [], "answer": []}
         prepared = None
         finished = False
+        root = start_ask_trace(doc, request, streaming=True)
+        stats: dict = {}
+        error: BaseException | str | None = None
         try:
-            prepared = prepare_answer(doc, request, db)
+            prepared = prepare_answer(doc, request, db, root)
             yield sse("meta", {
                 "session_id": prepared.session.id,
                 "search_query": prepared.plan.search_query,
@@ -635,7 +696,7 @@ def ask_document_stream(document_id: int, request: AskRequest):
                 "sources": prepared.sources,
             })
             splitter = ReasoningSplitter()
-            for token in stream_chat_tokens(prepared.messages):
+            for token in stream_chat_tokens(prepared.messages, stats):
                 for kind, text in splitter.feed(token):
                     parts[kind].append(text)
                     yield sse("thought" if kind == "thought" else "token", {"text": text})
@@ -650,16 +711,27 @@ def ask_document_stream(document_id: int, request: AskRequest):
             finished = True
             yield sse("done", {"message_id": message.id, "session_id": prepared.session.id})
         except HTTPException as exc:
+            error = str(exc.detail)
             yield sse("error", {"detail": exc.detail, "status": exc.status_code})
         except (AssistantError, requests.RequestException) as exc:
+            error = exc
             print(f"Streaming question dependency failed: {type(exc).__name__}: {exc}")
             yield sse("error", {"detail": dependency_error(exc).detail, "status": 503})
         except Exception as exc:
+            error = exc
             print(f"Streaming question failed for id={document_id}: {type(exc).__name__}: {exc}")
             yield sse("error", {"detail": "Could not answer this question", "status": 500})
         finally:
+            answer_text = "".join(parts["answer"]).strip()
+            reasoning_text = "".join(parts["thought"]).strip() or None
+            if prepared is not None and (answer_text or stats):
+                trace_answer(root, prepared, answer_text, reasoning_text, stats,
+                             error=None if finished else (error if isinstance(error, BaseException) else None))
+            if not finished and error is None:
+                error = "client disconnected before the answer finished"
+            tracing.finish(root, output=answer_text or None, error=None if finished else error)
             # Keep what was generated if the client disconnected mid-answer.
-            partial = "".join(parts["answer"]).strip()
+            partial = answer_text
             if prepared is not None and not finished and partial:
                 try:
                     save_message(db, prepared.session, "assistant", partial + " [interrupted]",

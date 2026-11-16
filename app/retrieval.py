@@ -61,6 +61,7 @@ class Passage:
     text: str
     score: float = 0.0
     matched_by: list[str] = field(default_factory=list)
+    rerank_score: float | None = None
 
     @property
     def key(self) -> tuple[int, int]:

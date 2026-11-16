@@ -11,6 +11,9 @@ _tmp = tempfile.mkdtemp(prefix="lab-tests-")
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["STORAGE_DIR"] = str(Path(_tmp, "uploads"))
 os.environ["MAX_UPLOAD_MB"] = "1"
+# Never download the real reranker model in unit tests; tests that need it use a fake.
+os.environ["RERANKER_ENABLED"] = "false"
+os.environ.pop("PHOENIX_COLLECTOR_ENDPOINT", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402

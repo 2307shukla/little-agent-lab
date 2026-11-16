@@ -17,6 +17,7 @@ from typing import Callable, Iterator
 
 import requests
 
+from . import tracing
 from .retrieval import STOPWORDS
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -132,7 +133,7 @@ def is_grounded_rewrite(rewrite: str, question: str, history: list[tuple[str, st
 
 
 def plan_question(question: str, history: list[tuple[str, str]],
-                  run_tool: Callable[[str], str]) -> Plan:
+                  run_tool: Callable[[str], str], parent=None) -> Plan:
     """Rewrite the question for search, or answer it with a tool. Never fails hard:
     if the planner call breaks or embellishes, the original question is used."""
     use_tools = ENABLE_TOOLS and bool(META_QUESTION_RE.search(question))
@@ -143,23 +144,37 @@ def plan_question(question: str, history: list[tuple[str, str]],
 
     messages = [{"role": "system", "content": PLANNER_PROMPT}, *history_to_messages(history),
                 {"role": "user", "content": question}]
+    span = tracing.start("plan", "LLM", parent, input_value=question,
+                         **{"plan.rewrite_enabled": rewrite, "plan.tools_offered": use_tools})
     try:
         response = ollama_chat(messages, model=OLLAMA_FAST_MODEL, stream=False,
                                tools=[DOCUMENT_LIST_TOOL] if use_tools else None,
                                options={"temperature": 0})
-        message = response.json().get("message", {})
-    except (AssistantError, ValueError):
+        body = response.json()
+        message = body.get("message", {})
+        tracing.set_llm(span, OLLAMA_FAST_MODEL, messages, message.get("content", ""), body)
+    except (AssistantError, ValueError) as exc:
+        tracing.finish(span, error=exc)
         return Plan(search_query=question)
 
     for call in message.get("tool_calls") or []:
         name = call.get("function", {}).get("name")
         if use_tools and name == DOCUMENT_LIST_TOOL["function"]["name"]:
-            return Plan(search_query=question, tool_name=name, tool_result=run_tool(name))
+            tracing.finish(span, output=f"tool call: {name}")
+            tool_span = tracing.start("tool", "TOOL", parent, input_value=name, **{"tool.name": name})
+            result = run_tool(name)
+            tracing.finish(tool_span, output=result)
+            return Plan(search_query=question, tool_name=name, tool_result=result)
 
     if not rewrite:
+        tracing.finish(span, output=question)
         return Plan(search_query=question)
     query = clean_query(message.get("content", ""), question)
-    return Plan(search_query=query if is_grounded_rewrite(query, question, history) else question)
+    accepted = is_grounded_rewrite(query, question, history)
+    span.set_attribute("plan.rewrite_accepted", accepted)
+    final = query if accepted else question
+    tracing.finish(span, output=final)
+    return Plan(search_query=final)
 
 
 def build_answer_messages(question: str, history: list[tuple[str, str]], context: str) -> list[dict]:
@@ -169,7 +184,9 @@ def build_answer_messages(question: str, history: list[tuple[str, str]], context
             {"role": "user", "content": user}]
 
 
-def stream_chat_tokens(messages: list[dict]) -> Iterator[str]:
+def stream_chat_tokens(messages: list[dict], stats: dict | None = None) -> Iterator[str]:
+    """Yield answer text as Ollama produces it. If `stats` is given, it receives Ollama's
+    final counters (prompt_eval_count, eval_count, total_duration, ...)."""
     response = ollama_chat(messages, model=OLLAMA_MODEL, stream=True, options={"temperature": 0.2})
     try:
         for line in response.iter_lines():
@@ -185,6 +202,8 @@ def stream_chat_tokens(messages: list[dict]) -> Iterator[str]:
             if text:
                 yield text
             if chunk.get("done"):
+                if stats is not None:
+                    stats.update({k: v for k, v in chunk.items() if k.endswith(("_count", "_duration"))})
                 break
     except requests.RequestException as exc:
         raise AssistantError("Lost the connection to Ollama while generating the answer.") from exc

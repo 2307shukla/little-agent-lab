@@ -6,7 +6,7 @@ __pycache__/
 .pytest_cache/
 data/
 evaluation/questions.json
-evaluation/report.json
+evaluation/report*.json
 node_modules/
 .next/
 frontend/node_modules/

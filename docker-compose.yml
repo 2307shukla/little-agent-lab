@@ -34,10 +34,14 @@ services:
       QDRANT_URL: http://qdrant:6333
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      RERANKER_MODEL: BAAI/bge-reranker-base
+      RERANKER_CACHE_DIR: /models
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./data/uploads:/app/data/uploads
+      - model_cache:/models
 
   worker:
     build: .
@@ -91,6 +95,21 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
 
+  phoenix:
+    # LLM observability: traces of every question (prompts, retrieval, reranking, tokens).
+    image: arizephoenix/phoenix:version-21.1.0
+    environment:
+      PHOENIX_WORKING_DIR: /phoenix
+      # Single-user and bound to 127.0.0.1 like the other services, so no login.
+      # If you ever expose it, remove this line and create an API key instead.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "127.0.0.1:6006:6006"
+    volumes:
+      - phoenix_data:/phoenix
+
 volumes:
   postgres_data:
   qdrant_data:
+  model_cache:
+  phoenix_data:
