@@ -1,3 +1,7 @@
+# Usage: .\start.ps1          start the app (voice off, uses less memory)
+#        .\start.ps1 -Voice   also start local speech-to-text and text-to-speech (~1.6 GB more RAM)
+param([switch]$Voice)
+
 $ErrorActionPreference = "Stop"
 
 if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
@@ -35,7 +39,7 @@ foreach ($model in @("llama3.1:8b", "llama3.2:3b", "nomic-embed-text:latest", "q
 }
 
 Write-Host "Building and starting the app, database, queue, worker, and vector store..."
-docker compose up --build -d
+if ($Voice) { docker compose --profile voice up --build -d } else { docker compose up --build -d }
 if ($LASTEXITCODE -ne 0) { throw "Docker Compose could not start the project." }
 
 Write-Host "Waiting for the web app..."

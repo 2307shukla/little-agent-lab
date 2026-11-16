@@ -101,8 +101,14 @@ export default function Home() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Voice is optional (`docker compose --profile voice up -d`). Re-check periodically so the
+  // buttons appear when it is started and disappear when it is stopped.
   useEffect(() => {
-    fetch(`${API}/voice/status`).then((r) => r.json()).then((s) => setVoiceEnabled(Boolean(s.enabled))).catch(() => setVoiceEnabled(false));
+    const check = () => fetch(`${API}/voice/status`).then((r) => r.json())
+      .then((s) => setVoiceEnabled(Boolean(s.enabled && s.ready))).catch(() => setVoiceEnabled(false));
+    void check();
+    const timer = window.setInterval(check, 30000);
+    return () => window.clearInterval(timer);
   }, []);
 
   function stopSpeaking() {

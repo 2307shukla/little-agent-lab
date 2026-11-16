@@ -57,7 +57,7 @@ def test_speech_service_failure_is_503(client, monkeypatch):
     monkeypatch.setattr(voice.requests, "post", FakeSpeech(fail=True).post)
     assert client.post("/voice/speak", json={"text": "hello"}).status_code == 503
     r = client.post("/voice/transcribe", files={"audio": ("q.webm", b"x", "audio/webm")})
-    assert r.status_code == 503 and "speech service" in r.json()["detail"]
+    assert r.status_code == 503 and "--profile voice" in r.json()["detail"]
 
 
 def test_voice_disabled_without_speech_url(client, monkeypatch):
@@ -75,7 +75,7 @@ def test_oversized_recording_is_rejected(client, speech, monkeypatch):
 def test_ensure_models_requests_both_models(speech):
     voice.ensure_models()
     assert [c["url"].rsplit("/v1/models/", 1)[1] for c in speech.calls] == [voice.STT_MODEL, voice.TTS_MODEL]
-    assert voice.status()["ready"] is True
+    assert voice.status(probe=False)["ready"] is True
 
 
 def test_ensure_models_retries_until_speech_service_is_up(monkeypatch):
@@ -92,3 +92,51 @@ def test_ensure_models_retries_until_speech_service_is_up(monkeypatch):
     monkeypatch.setattr(voice.requests, "post", flaky)
     assert voice.ensure_models(attempts=5, delay=0) is True
     assert len(attempts) == 4  # two failures, then both models
+
+
+class FakeHealth:
+    def __init__(self, up):
+        self.up = up
+
+    def __call__(self, url, timeout=None):
+        if not self.up:
+            raise voice.requests.ConnectionError("speech service not running")
+
+        class Response:
+            status_code = 200
+        return Response()
+
+
+def test_status_reports_voice_off_when_profile_not_started(client, monkeypatch):
+    monkeypatch.setattr(voice, "SPEECH_URL", "http://speech:8000")
+    monkeypatch.setitem(voice._state, "ready", True)  # it was running earlier
+    monkeypatch.setattr(voice.requests, "get", FakeHealth(up=False))
+    body = client.get("/voice/status").json()
+    assert body["running"] is False and body["ready"] is False
+    assert "--profile voice" in body["error"]
+
+
+def test_status_prepares_models_when_voice_is_started_later(client, monkeypatch):
+    monkeypatch.setattr(voice, "SPEECH_URL", "http://speech:8000")
+    monkeypatch.setitem(voice._state, "ready", False)
+    monkeypatch.setattr(voice.requests, "get", FakeHealth(up=True))
+    started = []
+    monkeypatch.setattr(voice, "prepare_in_background", lambda attempts=30: started.append(True))
+    body = client.get("/voice/status").json()
+    assert body["running"] is True and started == [True]
+
+
+def test_prepare_runs_only_once_at_a_time(monkeypatch):
+    monkeypatch.setattr(voice, "SPEECH_URL", "http://speech:8000")
+    monkeypatch.setitem(voice._state, "ready", False)
+    monkeypatch.setitem(voice._state, "preparing", True)  # a preparation is already in progress
+    threads = []
+    monkeypatch.setattr(voice.threading, "Thread", lambda *a, **k: threads.append(k) or pytest.fail("no second thread"))
+    voice.prepare_in_background()
+    assert threads == []
+
+
+def test_health_does_not_probe_speech(client, monkeypatch):
+    monkeypatch.setattr(voice, "SPEECH_URL", "http://speech:8000")
+    monkeypatch.setattr(voice.requests, "get", lambda *a, **k: pytest.fail("health must not probe"))
+    assert client.get("/health").status_code == 200

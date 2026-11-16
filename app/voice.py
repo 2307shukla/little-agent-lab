@@ -20,7 +20,7 @@ TTS_VOICE = os.getenv("TTS_VOICE", "af_heart")
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 MAX_SPEAK_CHARS = 3000
 
-_state = {"ready": False, "error": None}
+_state = {"ready": False, "error": None, "running": False, "preparing": False}
 _lock = threading.Lock()
 
 
@@ -32,8 +32,27 @@ def enabled() -> bool:
     return bool(SPEECH_URL)
 
 
-def status() -> dict:
-    return {"enabled": enabled(), "ready": _state["ready"], "error": _state["error"],
+def is_running() -> bool:
+    """Is the optional speech container up? (It only runs with `--profile voice`.)"""
+    try:
+        return requests.get(f"{SPEECH_URL}/health", timeout=1).status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def status(probe: bool = True) -> dict:
+    """Voice is usable only while the speech container runs. Probing on each call lets voice
+    be started or stopped while the app keeps running: a newly started service gets its
+    models prepared in the background; a stopped one is reported unavailable."""
+    if enabled() and probe:
+        running = is_running()
+        _state["running"] = running
+        if not running:
+            _state.update(ready=False, error="Voice is off. Start it with: docker compose --profile voice up -d")
+        elif not _state["ready"]:
+            prepare_in_background()
+    return {"enabled": enabled(), "running": _state["running"], "ready": _state["ready"],
+            "preparing": _state["preparing"], "error": _state["error"],
             "stt_model": STT_MODEL, "tts_model": TTS_MODEL, "voice": TTS_VOICE}
 
 
@@ -70,9 +89,23 @@ def _ensure_ready() -> None:
                 ensure_models(attempts=1)
 
 
-def prepare_in_background() -> None:
-    if enabled():
-        threading.Thread(target=ensure_models, name="voice-models", daemon=True).start()
+def prepare_in_background(attempts: int = 30) -> None:
+    """Prepare models once at a time. At API startup the speech container may still be
+    starting (or not be part of this run at all), so this retries for a while and then stops."""
+    if not enabled():
+        return
+    with _lock:
+        if _state["preparing"] or _state["ready"]:
+            return
+        _state["preparing"] = True
+
+    def run():
+        try:
+            ensure_models(attempts=attempts)
+        finally:
+            _state["preparing"] = False
+
+    threading.Thread(target=run, name="voice-models", daemon=True).start()
 
 
 def transcribe(audio: bytes, filename: str, content_type: str) -> str:
@@ -92,7 +125,7 @@ def transcribe(audio: bytes, filename: str, content_type: str) -> str:
         return str(response.json().get("text", "")).strip()
     except (requests.RequestException, ValueError) as exc:
         print(f"Transcription failed: {type(exc).__name__}: {exc}")
-        raise VoiceError("Could not transcribe the recording. Is the speech service running?") from exc
+        raise VoiceError("Could not transcribe the recording. Is voice running? Start it with: docker compose --profile voice up -d") from exc
 
 
 def speakable(text: str) -> str:
@@ -120,4 +153,4 @@ def synthesize(text: str, voice: str | None = None) -> bytes:
         return response.content
     except requests.RequestException as exc:
         print(f"Speech synthesis failed: {type(exc).__name__}: {exc}")
-        raise VoiceError("Could not generate speech. Is the speech service running?") from exc
+        raise VoiceError("Could not generate speech. Is voice running? Start it with: docker compose --profile voice up -d") from exc

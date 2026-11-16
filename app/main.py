@@ -206,7 +206,7 @@ def get_db():
 @app.get("/health")
 def health():
     return {"status": "ok", "reranker": reranker.status(), "tracing": bool(tracing.PHOENIX_ENDPOINT),
-            "voice": voice.status()}
+            "voice": voice.status(probe=False)}
 
 
 # --- Voice ------------------------------------------------------------------------

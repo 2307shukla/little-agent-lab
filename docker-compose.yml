@@ -107,7 +107,10 @@ services:
 
   speech:
     # Local voice: faster-whisper speech-to-text and Kokoro text-to-speech (OpenAI-compatible API).
+    # Optional because it holds ~1.6 GB of RAM: start it with `docker compose --profile voice up -d`
+    # and stop it with `docker compose stop speech`. The UI shows voice controls only while it runs.
     image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
+    profiles: ["voice"]
     volumes:
       - speech_models:/home/ubuntu/.cache/huggingface/hub
 
