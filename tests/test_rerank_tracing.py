@@ -100,3 +100,37 @@ def test_answer_span_starts_when_generation_starts(monkeypatch):
     assert (span.end_time - span.start_time) / 1e9 >= 2.9
     assert span.attributes["llm.ollama_prompt_ms"] == 2500
     assert span.attributes["llm.token_count.prompt"] == 800
+
+
+# --- contextual compression -------------------------------------------------------
+
+PARAGRAPH = ("Payment terms: net 30 days. The studio closes in December. Late fees of 2 percent apply after "
+             "the due date. Office plants are watered on Thursdays. Visitors sign in at reception.")
+
+
+def test_compress_keeps_relevant_sentences_in_order(fake_reranker):
+    [out] = reranker.compress("late fees due date", [Passage(2, 0, PARAGRAPH)], max_sentences=2)
+    assert out.text == "Payment terms: net 30 days. … Late fees of 2 percent apply after the due date."
+    assert out.page == 2 and out.chunk_index == 0
+
+
+def test_compress_falls_back_to_keywords_without_reranker(monkeypatch):
+    monkeypatch.setattr(reranker, "RERANKER_ENABLED", False)
+    [out] = reranker.compress("When are office plants watered?", [Passage(1, 0, PARAGRAPH)], max_sentences=1)
+    assert out.text == "Office plants are watered on Thursdays."
+
+
+def test_compress_leaves_short_passages_and_can_be_disabled(fake_reranker):
+    short = Passage(1, 0, "One sentence. Two sentences.")
+    assert reranker.compress("q", [short], max_sentences=3)[0] is short
+    long = Passage(1, 1, PARAGRAPH)
+    assert reranker.compress("q", [long], max_sentences=0)[0] is long
+
+
+def test_history_is_shortened_in_the_prompt(monkeypatch):
+    from app import assistant
+    long_answer = "word " * 200
+    history = [("user", f"q{i}") if i % 2 == 0 else ("assistant", long_answer) for i in range(8)]
+    messages = assistant.history_to_messages(history)
+    assert len(messages) == assistant.HISTORY_MESSAGES
+    assert all(len(m["content"]) <= assistant.HISTORY_CHARS + 2 for m in messages)

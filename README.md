@@ -49,7 +49,9 @@ The API and worker run inside Docker, which avoids host Python package restricti
 
 Chats are saved per document (`GET /documents/{id}/sessions`, `GET /sessions/{id}/messages`). `POST /documents/{id}/ask` returns the same answer as one JSON response (used by `scripts/evaluate_qa.py`).
 
-Settings (environment variables): `OLLAMA_MODEL` (answers, `llama3.1:8b`), `OLLAMA_FAST_MODEL` (query planner, `llama3.2:3b`), `QUERY_REWRITE`, `ENABLE_TOOLS`, `SHOW_REASONING`, `RERANKER_ENABLED` (all default `true`), `RERANKER_MODEL`, `RERANK_CANDIDATES` (10), `RERANK_TOP_K` (3) and `HISTORY_MESSAGES` (6).
+Settings (environment variables): `OLLAMA_MODEL` (answers, `llama3.1:8b`), `OLLAMA_FAST_MODEL` (query planner, `llama3.2:3b`), `QUERY_REWRITE`, `ENABLE_TOOLS`, `SHOW_REASONING`, `RERANKER_ENABLED` (all default `true`), `RERANKER_MODEL`, `RERANK_CANDIDATES` (10), `RERANK_TOP_K` (3), `CONTEXT_SENTENCES` (3 per passage), `HISTORY_MESSAGES` (4) and `HISTORY_CHARS` (300).
+
+**Why the prompt is kept small:** Ollama runs on the CPU here and reads prompts at roughly 15–100 tokens per second, so prompt length sets how long you wait for the first word. After reranking, each passage is trimmed to its most relevant sentences (scored by the same cross-encoder), the system prompt is short, and long earlier answers are shortened in the chat history. This cut the answer prompt from about 680 to about 370 tokens and the average answer time on the evaluation set from 33 s to 22 s, with the same accuracy (13/14 handbook, 3/3 charts). Phoenix shows the prompt size and Ollama's reading and writing time for every answer.
 
 ## Choosing the model
 

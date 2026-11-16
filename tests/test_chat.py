@@ -233,7 +233,7 @@ def test_follow_up_question_sends_history(client, indexed_doc, monkeypatch):
     roles = [m["role"] for m in answer_call["messages"]]
     assert roles == ["system", "user", "assistant", "user"]
     assert answer_call["messages"][1]["content"] == "What are the late fees?"
-    assert answer_call["messages"][0]["content"].startswith("You are Little Agent Lab")
+    assert answer_call["messages"][0]["content"].startswith("You are a careful document assistant")
 
     messages = client.get(f"/sessions/{session_id}/messages").json()
     assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant"]

@@ -10,10 +10,12 @@ loaded, reranking is skipped and the hybrid-search order is kept.
 """
 
 import os
+import re
 import threading
 import time
+from dataclasses import replace
 
-from .retrieval import Passage
+from .retrieval import Passage, bm25_rank
 
 RERANKER_ENABLED = os.getenv("RERANKER_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
 RERANKER_MODEL = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-base")
@@ -71,3 +73,53 @@ def rerank(query: str, passages: list[Passage], top_k: int | None = None) -> tup
         passage.rerank_score = float(score)
     ranked = sorted(passages, key=lambda p: p.rerank_score, reverse=True)
     return ranked[:top_k], True
+
+
+# --- Contextual compression ------------------------------------------------------
+# After choosing passages, keep only the sentences that matter for the question. Excerpt
+# text is most of the answer prompt, and on CPU every prompt token delays the first word.
+
+CONTEXT_SENTENCES = int(os.getenv("CONTEXT_SENTENCES", "3"))  # per passage; 0 keeps whole passages
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\[(\"'])")
+
+
+def split_sentences(text: str) -> list[str]:
+    return [s.strip() for s in _SENTENCE_RE.split(text.strip()) if s.strip()]
+
+
+def _sentence_scores(query: str, sentences: list[str]) -> list[float]:
+    encoder = _load() if RERANKER_ENABLED else None
+    if encoder is not None:
+        try:
+            return [float(score) for score in encoder.rerank(query, sentences)]
+        except Exception as exc:
+            print(f"Sentence scoring failed, using keywords: {type(exc).__name__}: {exc}")
+    scores = [0.0] * len(sentences)
+    for index, score in bm25_rank(query, sentences):
+        scores[index] = score
+    return scores
+
+
+def compress(query: str, passages: list[Passage], max_sentences: int | None = None) -> list[Passage]:
+    """Return copies of the passages trimmed to their most relevant sentences, kept in
+    document order; gaps are marked with "…" so the model knows text was skipped."""
+    limit = CONTEXT_SENTENCES if max_sentences is None else max_sentences
+    if limit <= 0:
+        return passages
+    compressed = []
+    for passage in passages:
+        sentences = split_sentences(passage.text)
+        if len(sentences) <= limit:
+            compressed.append(passage)
+            continue
+        scores = _sentence_scores(query, sentences)
+        keep = sorted(sorted(range(len(sentences)), key=lambda i: scores[i], reverse=True)[:limit])
+        parts, previous = [], None
+        for index in keep:
+            if previous is not None and index != previous + 1:
+                parts.append("…")
+            parts.append(sentences[index])
+            previous = index
+        text = " ".join(parts)
+        compressed.append(replace(passage, text=text, matched_by=list(passage.matched_by)))
+    return compressed

@@ -534,7 +534,16 @@ def select_context(doc: models.Document, question: str, search_query: str, db: S
     tracing.set_documents(span, "reranker.output_documents", kept)
     span.set_attribute("reranker.applied", ran)
     tracing.finish(span, output=f"kept {len(kept)} of {len(candidates)}" + ("" if ran else " (reranker unavailable)"))
-    return kept
+
+    span = tracing.start("compress", "RERANKER", parent, input_value=search_query,
+                         **{"compress.max_sentences": reranker.CONTEXT_SENTENCES})
+    compressed = reranker.compress(search_query, kept)
+    before, after = sum(len(p.text) for p in kept), sum(len(p.text) for p in compressed)
+    span.set_attribute("compress.chars_before", before)
+    span.set_attribute("compress.chars_after", after)
+    tracing.set_documents(span, "reranker.output_documents", compressed)
+    tracing.finish(span, output=f"{before} -> {after} characters")
+    return compressed
 
 
 def format_sources(doc: models.Document, passages: list[Passage]) -> list[dict]:
