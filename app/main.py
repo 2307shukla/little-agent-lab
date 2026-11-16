@@ -716,6 +716,7 @@ def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=
 
 def answer_tokens(prepared: PreparedAnswer, stats: dict):
     """The answer text: replayed from the cache, or streamed from Ollama."""
+    stats["started_ns"] = time.time_ns()
     if prepared.cached:
         reasoning = prepared.cached.get("reasoning")
         yield (f"<thought>{reasoning}</thought>" if reasoning else "") + f"<answer>{prepared.cached['answer']}</answer>"
@@ -743,11 +744,17 @@ def trace_answer(root, prepared: PreparedAnswer, answer: str, reasoning: str | N
                              **{"cache.similarity": prepared.cached["similarity"]})
         tracing.finish(span, output=answer)
         return
-    span = tracing.start("answer", "LLM", root, input_value=prepared.messages[-1]["content"])
+    # The span is created after streaming ends, so give it the real start of generation.
+    span = tracing.start("answer", "LLM", root, input_value=prepared.messages[-1]["content"],
+                         start_time=stats.get("started_ns"))
     output = (f"<thought>{reasoning}</thought>\n" if reasoning else "") + answer
     tracing.set_llm(span, OLLAMA_MODEL, prepared.messages, output, stats)
-    if stats.get("total_duration"):
-        span.set_attribute("llm.ollama_total_ms", round(stats["total_duration"] / 1e6))
+    # Ollama's own timings show where the time went: loading the model, reading the
+    # prompt (slow on CPU), or writing the answer.
+    for key, attribute in (("total_duration", "llm.ollama_total_ms"), ("load_duration", "llm.ollama_load_ms"),
+                           ("prompt_eval_duration", "llm.ollama_prompt_ms"), ("eval_duration", "llm.ollama_generate_ms")):
+        if stats.get(key):
+            span.set_attribute(attribute, round(stats[key] / 1e6))
     tracing.finish(span, output=answer, error=error)
 
 

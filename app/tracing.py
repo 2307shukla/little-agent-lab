@@ -50,9 +50,11 @@ def _clip(value) -> str:
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…[truncated]"
 
 
-def start(name: str, kind: str, parent: Span | None = None, input_value=None, **attributes) -> Span:
+def start(name: str, kind: str, parent: Span | None = None, input_value=None,
+          start_time: int | None = None, **attributes) -> Span:
+    """start_time (ns since epoch) lets a span be recorded after the fact with its real start."""
     context = trace.set_span_in_context(parent) if parent is not None else None
-    span = _tracer.start_span(name, context=context)
+    span = _tracer.start_span(name, context=context, start_time=start_time)
     span.set_attribute("openinference.span.kind", kind)
     if input_value is not None:
         span.set_attribute("input.value", _clip(input_value))

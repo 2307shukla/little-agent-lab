@@ -77,3 +77,26 @@ def test_tracing_is_a_noop_without_phoenix():
     tracing.set_llm(span, "model", [{"role": "user", "content": "hi"}], "out", {"prompt_eval_count": 3, "eval_count": 2})
     tracing.finish(span, output="ok")
     assert not span.is_recording()
+
+
+def test_answer_span_starts_when_generation_starts(monkeypatch):
+    """Regression: the answer span was created after streaming and showed ~0 s."""
+    import time as _time
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from app import main
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_tracer", provider.get_tracer("test"))
+
+    prepared = main.PreparedAnswer(session=None, plan=None, sources=[], messages=[{"role": "user", "content": "q"}])
+    stats = {"started_ns": _time.time_ns() - 3_000_000_000, "prompt_eval_duration": 2_500_000_000,
+             "eval_duration": 400_000_000, "prompt_eval_count": 800, "eval_count": 20}
+    main.trace_answer(None, prepared, "answer", None, stats)
+    span = exporter.get_finished_spans()[0]
+    assert (span.end_time - span.start_time) / 1e9 >= 2.9
+    assert span.attributes["llm.ollama_prompt_ms"] == 2500
+    assert span.attributes["llm.token_count.prompt"] == 800
