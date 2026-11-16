@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {
+      "question": "What is the total amount due?",
+      "expected_pages": [1],
+      "expected_terms": ["replace with a phrase from your document"]
+    }
+  ]
+}

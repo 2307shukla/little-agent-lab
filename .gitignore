@@ -1,0 +1,13 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+evaluation/questions.json
+evaluation/report.json
+node_modules/
+.next/
+frontend/node_modules/
+frontend/.next/
