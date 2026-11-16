@@ -43,12 +43,48 @@ The API and worker run inside Docker, which avoids host Python package restricti
 
 1. **Plan:** for follow-ups, a fast Ollama call rewrites the question into a standalone search query using the chat history (rewrites that add new facts or numbers are rejected). Questions about the workspace itself ("how many documents have I uploaded?") call the `get_document_list` tool instead.
 2. **Retrieve (hybrid, multi-query):** the original question and the rewrite each run through Qdrant vector search and BM25 keyword search over page chunks stored in Postgres. All rankings are merged with reciprocal rank fusion, so exact identifiers (invoice numbers, dates) and paraphrases both match.
-3. **Answer (streamed):** Ollama gets a strict system prompt, the last 6 chat messages and the top excerpts. It writes its reasoning in `<thought>` and the reply in `<answer>`. The API streams both as Server-Sent Events from `POST /documents/{id}/ask/stream`, and the UI shows reasoning in a collapsible section.
-4. **Cite:** every answer lists its sources as page badges. Clicking one opens the PDF at that page (`GET /documents/{id}/file#page=N`).
+3. **Rerank:** the ~10 hybrid-search candidates are scored against the question by a local cross-encoder (`BAAI/bge-reranker-base` via FastEmbed/ONNX, no PyTorch), and only the top 3 reach the model. The model (about 1 GB) downloads once into the `model_cache` volume; until it is available, the hybrid-search order is used.
+4. **Answer (streamed):** Ollama gets a strict system prompt, the last 6 chat messages and the top excerpts. It writes its reasoning in `<thought>` and the reply in `<answer>`. The API streams both as Server-Sent Events from `POST /documents/{id}/ask/stream`, and the UI shows reasoning in a collapsible section.
+5. **Cite:** every answer lists its sources as page badges. Clicking one opens the PDF at that page (`GET /documents/{id}/file#page=N`).
 
 Chats are saved per document (`GET /documents/{id}/sessions`, `GET /sessions/{id}/messages`). `POST /documents/{id}/ask` returns the same answer as one JSON response (used by `scripts/evaluate_qa.py`).
 
-Settings (environment variables): `OLLAMA_FAST_MODEL` (planner model, defaults to `OLLAMA_MODEL`), `QUERY_REWRITE`, `ENABLE_TOOLS`, `SHOW_REASONING` (all default `true`), `HISTORY_MESSAGES` (6) and `RETRIEVAL_TOP_K` (5). Answer quality is limited by the model: `llama3.2:3b` is fast but can misread documents; a larger local model such as `llama3.1:8b` reads them more reliably.
+Settings (environment variables): `OLLAMA_MODEL` (answers, `llama3.1:8b`), `OLLAMA_FAST_MODEL` (query planner, `llama3.2:3b`), `QUERY_REWRITE`, `ENABLE_TOOLS`, `SHOW_REASONING`, `RERANKER_ENABLED` (all default `true`), `RERANKER_MODEL`, `RERANK_CANDIDATES` (10), `RERANK_TOP_K` (3) and `HISTORY_MESSAGES` (6).
+
+## Choosing the model
+
+Measured on this project's evaluation set (14 questions, Snapdragon X, 16 GB RAM):
+
+| Answer model | Fully correct | Top source correct | Time to first words | Full answer (warm) |
+|---|---|---|---|---|
+| `llama3.2:3b` | 13/14 | 14/14 | ~2 s | ~9 s |
+| `llama3.1:8b` (default) | 14/14 | 14/14 | ~4-5 s | ~11 s |
+
+`llama3.1:8b` is the default: it reads documents more carefully (for example, it identifies an invoice's issuer from an unlabeled header) and supports tool calling, which `llama3:8b` does not. 70B models need roughly 40 GB of RAM. To switch, change `OLLAMA_MODEL` in `docker-compose.yml`, run `ollama pull <model>`, then `docker compose up -d api worker`.
+
+## Observability (Phoenix)
+
+Every question is traced to Arize Phoenix at <http://localhost:6006> (project `little-agent-lab`): the planner prompt and rewrite, tool calls, retrieved candidates with scores, reranker scores, the full answer prompt, reasoning, token counts and latency for each step. Use it to see *why* an answer was wrong: bad retrieval, bad reranking, or the model misreading the right passage. Phoenix runs without login because, like the other services, it only listens on `127.0.0.1`.
+
+## Evaluation
+
+`evaluation/handbook_questions.json` holds 14 cases against `evaluation/fixtures/northstar_handbook.pdf` (a fictional six-page handbook built by `scripts/make_eval_fixture.py`), including one question the handbook does not answer. Upload the handbook, then run:
+
+```powershell
+python scripts\evaluate_qa.py --document-id <handbook id> --cases evaluation\handbook_questions.json --out evaluationeport.json
+```
+
+It reports full correctness, top-source accuracy, term recall and latency per question.
+
+## Frontend development without Node.js
+
+Node.js is not needed on Windows. To edit the frontend with live reload, run Next.js inside Docker:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+```
+
+Save a file in `frontend/app` and the page at <http://localhost:3000> reloads. Return to the production build with `docker compose up -d --build frontend`.
 
 ## Run the tests
 
@@ -61,7 +97,7 @@ docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c
 
 ## Notes
 
-- All published ports (3000, 8000, 5432, 6333, 6379) are bound to `127.0.0.1`, so they are not reachable from other machines on your network.
+- All published ports (3000, 6006, 8000, 5432, 6333, 6379) are bound to `127.0.0.1`, so they are not reachable from other machines on your network.
 - If the worker stops mid-job, the document stays in `processing`. After `STALE_PROCESSING_MINUTES` (default 15) the dashboard's retry is allowed again.
 - `NEXT_PUBLIC_API_BASE_URL` is baked into the frontend at build time. Change it under `frontend.build.args` in `docker-compose.yml` and rebuild.
 

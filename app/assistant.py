@@ -57,12 +57,10 @@ If the user asks about their workspace itself (how many documents, which files, 
 
 Otherwise reply with ONE search query and nothing else:
 - Replace pronouns and vague references with what they refer to in the conversation.
+- Keep the important words of the latest message.
 - Use only words from the conversation. Never add names, numbers, dates or facts.
 - Never state an answer.
-
-Examples:
-Conversation: "What are the late fees?" -> Latest: "when do they apply?" -> Query: when do late fees apply
-Conversation: "What is the invoice total?" -> Latest: "who issued it?" -> Query: who issued the invoice"""
+- If the latest message is already clear on its own, repeat it unchanged."""
 
 DOCUMENT_LIST_TOOL = {
     "type": "function",
@@ -128,6 +126,11 @@ def is_grounded_rewrite(rewrite: str, question: str, history: list[tuple[str, st
     words = _WORD_RE.findall(rewrite.lower())
     new = [w for w in words if w not in known and w not in STOPWORDS]
     if any(_NUMBER_RE.search(w) for w in new):
+        return False
+    # It must stay about the latest question. Seen with llama3.2:3b: "How many days of
+    # annual leave do I get?" rewritten to "when do they apply?", copied from a prompt example.
+    question_words = {w for w in _WORD_RE.findall(question.lower()) if w not in STOPWORDS}
+    if len(question_words) >= 2 and not question_words & set(words):
         return False
     return len(new) <= max(2, len(words) // 3)
 

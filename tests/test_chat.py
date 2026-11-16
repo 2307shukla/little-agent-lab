@@ -166,6 +166,14 @@ def test_planner_rejects_embellished_rewrite(monkeypatch):
     assert plan.search_query == "Who issued it?"
 
 
+def test_planner_rejects_rewrite_unrelated_to_question(monkeypatch):
+    # Seen in the UI with llama3.2:3b: a prompt example copied instead of the question.
+    history = [("user", "When do late fees apply?"), ("assistant", "After the due date [Page 2].")]
+    use_ollama(monkeypatch, FakeOllama([], planner_reply="when do they apply?"))
+    plan = assistant.plan_question("How many days of annual leave do I get?", history, run_tool=lambda name: "")
+    assert plan.search_query == "How many days of annual leave do I get?"
+
+
 def test_planner_runs_tool_for_workspace_question(monkeypatch):
     use_ollama(monkeypatch, FakeOllama([], tool_call=True))
     plan = assistant.plan_question("How many documents have I uploaded?", [], run_tool=lambda name: '{"document_count": 3}')

@@ -29,7 +29,8 @@ services:
       STORAGE_DIR: /app/data/uploads
       MAX_UPLOAD_MB: 20
       OLLAMA_URL: http://host.docker.internal:11434
-      OLLAMA_MODEL: llama3.2:3b
+      OLLAMA_MODEL: llama3.1:8b
+      OLLAMA_FAST_MODEL: llama3.2:3b
       EMBEDDING_MODEL: nomic-embed-text:latest
       QDRANT_URL: http://qdrant:6333
       CELERY_BROKER_URL: redis://redis:6379/0
@@ -58,7 +59,8 @@ services:
       STORAGE_DIR: /app/data/uploads
       MAX_UPLOAD_MB: 20
       OLLAMA_URL: http://host.docker.internal:11434
-      OLLAMA_MODEL: llama3.2:3b
+      OLLAMA_MODEL: llama3.1:8b
+      OLLAMA_FAST_MODEL: llama3.2:3b
       EMBEDDING_MODEL: nomic-embed-text:latest
       QDRANT_URL: http://qdrant:6333
       CELERY_BROKER_URL: redis://redis:6379/0
