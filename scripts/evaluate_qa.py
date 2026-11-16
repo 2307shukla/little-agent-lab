@@ -82,6 +82,7 @@ def main() -> int:
             "expected_terms": expected_terms,
             "term_recall": len(matched_terms) / len(expected_terms) if expected_terms else None,
             "latency_seconds": round(latency, 2),
+            "cached": bool(answer.get("cached")),
         }
         results.append(result)
         print(f"{number}. {'PASS' if result['page_check'] and result['term_recall'] in (None, 1.0) else 'CHECK'} — {question}")
@@ -97,11 +98,12 @@ def main() -> int:
         "average_term_recall": sum(term_scores) / len(term_scores) if term_scores else None,
         "fully_correct": sum(1 for row in results if row["page_check"] and row["term_recall"] in (None, 1.0)),
         "average_latency_seconds": round(sum(row["latency_seconds"] for row in results) / len(results), 2),
+        "cached_answers": sum(row["cached"] for row in results),
         "results": results,
     }
     print(f"Summary: {report['fully_correct']}/{len(results)} fully correct, top-source accuracy "
           f"{report['top_source_accuracy']}, term recall {report['average_term_recall']:.2f}, "
-          f"avg {report['average_latency_seconds']}s per question")
+          f"avg {report['average_latency_seconds']}s per question, {report['cached_answers']} from cache")
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
