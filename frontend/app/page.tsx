@@ -93,6 +93,84 @@ export default function Home() {
   const threadEndRef = useRef<HTMLDivElement>(null);
 
   const [insights, setInsights] = useState<Insights | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState("");
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    fetch(`${API}/voice/status`).then((r) => r.json()).then((s) => setVoiceEnabled(Boolean(s.enabled))).catch(() => setVoiceEnabled(false));
+  }, []);
+
+  function stopSpeaking() {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    setSpeakingId(null);
+  }
+
+  async function speak(messageId: string, text: string) {
+    if (speakingId === messageId) { stopSpeaking(); return; }
+    stopSpeaking();
+    setVoiceError("");
+    setSpeakingId(messageId);
+    try {
+      const response = await fetch(`${API}/voice/speak`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? "Could not read this answer aloud.");
+      const url = URL.createObjectURL(await response.blob());
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => { URL.revokeObjectURL(url); setSpeakingId((id) => (id === messageId ? null : id)); };
+      await audio.play();
+    } catch (cause) {
+      setSpeakingId(null);
+      setVoiceError(cause instanceof Error ? cause.message : "Could not read this answer aloud.");
+    }
+  }
+
+  async function toggleRecording() {
+    setVoiceError("");
+    if (recording) { recorderRef.current?.stop(); return; }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setVoiceError("Microphone access was blocked. Allow it in the browser to ask by voice.");
+      return;
+    }
+    const chunks: Blob[] = [];
+    const recorder = new MediaRecorder(stream);
+    recorderRef.current = recorder;
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((track) => track.stop());
+      setRecording(false);
+      const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      if (!blob.size) return;
+      setTranscribing(true);
+      try {
+        const body = new FormData();
+        body.append("audio", blob, "question.webm");
+        const response = await fetch(`${API}/voice/transcribe`, { method: "POST", body });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail ?? "Could not transcribe the recording.");
+        const text = String(payload.text ?? "").trim();
+        if (!text) throw new Error("I didn't catch that. Try again a little closer to the microphone.");
+        setQuestion(text);
+        await sendQuestion(text, true);
+      } catch (cause) {
+        setVoiceError(cause instanceof Error ? cause.message : "Could not transcribe the recording.");
+      } finally {
+        setTranscribing(false);
+      }
+    };
+    recorder.start();
+    setRecording(true);
+  }
 
   useEffect(() => { threadEndRef.current?.scrollIntoView({ block: "nearest" }); }, [messages]);
 
@@ -293,7 +371,11 @@ export default function Home() {
 
   async function askQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const text = question.trim();
+    await sendQuestion(question, false);
+  }
+
+  async function sendQuestion(rawText: string, spoken: boolean) {
+    const text = rawText.trim();
     if (!selectedId || !text || asking) return;
     const documentId = selectedId;
     const assistantId = nextId();
@@ -332,7 +414,10 @@ export default function Home() {
           update((m) => ({ ...m, error: data.detail ?? "Could not answer this question." }));
         }
       });
-      update((m) => ({ ...m, pending: false, content: m.content.trim() }));
+      let finalText = "";
+      update((m) => { finalText = m.content.trim(); return { ...m, pending: false, content: finalText }; });
+      // A spoken question gets a spoken answer.
+      if (spoken && finalText) window.setTimeout(() => void speak(assistantId, finalText), 0);
       if (activeDocumentRef.current === documentId) void loadSessions(documentId, false);
     } catch (cause) {
       const stopped = controller.signal.aborted;
@@ -507,6 +592,11 @@ export default function Home() {
                 {m.content ? <p className="answer-text">{m.content}{m.pending && <span className="caret" />}</p>
                   : m.pending && !m.reasoning ? <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages…</span></div> : null}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
+                {voiceEnabled && !m.pending && m.content && (
+                  <button className={`speak-button ${speakingId === m.id ? "active" : ""}`} type="button" onClick={() => void speak(m.id, m.content)} aria-label={speakingId === m.id ? "Stop reading aloud" : "Read answer aloud"}>
+                    {speakingId === m.id ? "■ Stop" : "🔊 Listen"}
+                  </button>
+                )}
                 {!!m.sources?.length && (
                   <div className="source-badges">
                     {m.sources.map((s, i) => (
@@ -524,11 +614,19 @@ export default function Home() {
             <label className="question-label" htmlFor="document-question">{messages.length ? "Ask a follow-up" : "What would you like to know?"}</label>
             <div className="question-row">
               <input id="document-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. What is the total amount due?" maxLength={1000} autoComplete="off" />
+              {voiceEnabled && (
+                <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
+                  {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
+                </button>
+              )}
               {asking
                 ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()}>Stop<span aria-hidden="true">■</span></button>
                 : <button className="ask-button" type="submit" disabled={!question.trim()}>Send<span aria-hidden="true">↗</span></button>}
             </div>
           </form>
+          {recording && <p className="voice-hint"><span className="rec-dot" /> Listening… click ■ to stop and send.</p>}
+          {transcribing && <p className="voice-hint">Transcribing your question locally…</p>}
+          {voiceError && <p className="ask-error" role="alert">{voiceError}</p>}
           {askError && <p className="ask-error" role="alert">{askError}</p>}
         </section>
       )}

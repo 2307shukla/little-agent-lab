@@ -62,6 +62,26 @@ Measured on this project's evaluation set (14 questions, Snapdragon X, 16 GB RAM
 
 `llama3.1:8b` is the default: it reads documents more carefully (for example, it identifies an invoice's issuer from an unlabeled header) and supports tool calling, which `llama3:8b` does not. 70B models need roughly 40 GB of RAM. To switch, change `OLLAMA_MODEL` in `docker-compose.yml`, run `ollama pull <model>`, then `docker compose up -d api worker`.
 
+## Document insights
+
+After a PDF is processed, the worker runs a background "deep dive" with the answer model and Ollama's structured JSON output: an executive summary, key entities (people, organizations, places, amounts, identifiers) and a timeline of dated events with page links. Every entity and date is checked against the document text and dropped if it does not appear there. Long documents are analysed section by section. Documents processed earlier get insights the first time they are opened. `GET /documents/{id}/insights` returns them; `POST` regenerates them.
+
+## Charts and images
+
+During processing, each page is checked for embedded images and for charts drawn with vector shapes. Each figure is rendered and described by a local vision model (`VISION_MODEL`, default `qwen2.5vl:3b`, about 3 GB): title, axes, readable values and the trend. The description is added to that page as `[Figure N on page P] …`, so chart values can be searched, reranked and cited. Small images (logos, icons) and repeated images are skipped, at most 12 figures per document are described, and a failed description never fails processing. `llama3.2-vision` does not run on Ollama for Windows ARM (unsupported `mllama` architecture), and at 11B it would not fit beside the chat model in 16 GB anyway. Set `VISION_ENABLED=false` to turn this off.
+
+## Voice
+
+The 🎙 button records a question in the browser; the API forwards the audio to a local [Speaches](https://github.com/speaches-ai/speaches) container (`speech` service), where faster-whisper (`Systran/faster-whisper-small`) transcribes it. The question is sent automatically and its answer is read aloud. Any answer can be played with 🔊 Listen (Kokoro, voice `af_heart`). Citation markers are read as "(page N)". Models download once into the `speech_models` volume. Audio never leaves your machine.
+
+## Reliability and safety
+
+- **Rate limit:** 5 questions per minute per client (`RATE_LIMIT_PER_MINUTE`, `0` turns it off), counted in Redis. Over the limit returns HTTP 429 with `Retry-After`; `scripts/evaluate_qa.py` waits and retries.
+- **Prompt-injection guardrail:** questions with common injection phrasing ("ignore previous instructions", "reveal your system prompt", "developer mode") or the app's own prompt tags are rejected with HTTP 400 before anything is stored or sent to the model. This is a heuristic first line; the real protections are the server-side system prompt and treating document text as data.
+- **Semantic cache:** a first question in a chat is embedded and compared with earlier questions about the same document. A cached answer is reused only if the cosine similarity is at least 0.95 **and** both questions have the same content words, so near-identical questions with different meanings ("domestic" vs "international" travel) never share an answer. Follow-ups and tool questions are never cached; re-indexing a document clears its cache. Cached answers are labelled in the UI.
+
+All three fail open: if Redis is unavailable the limiter allows requests and the cache is skipped.
+
 ## Observability (Phoenix)
 
 Every question is traced to Arize Phoenix at <http://localhost:6006> (project `little-agent-lab`): the planner prompt and rewrite, tool calls, retrieved candidates with scores, reranker scores, the full answer prompt, reasoning, token counts and latency for each step. Use it to see *why* an answer was wrong: bad retrieval, bad reranking, or the model misreading the right passage. Phoenix runs without login because, like the other services, it only listens on `127.0.0.1`.
@@ -75,6 +95,8 @@ python scripts\evaluate_qa.py --document-id <handbook id> --cases evaluation\han
 ```
 
 It reports full correctness, top-source accuracy, term recall and latency per question.
+
+`evaluation/chart_questions.json` checks figure descriptions against `evaluation/fixtures/revenue_charts.pdf`, whose revenue values exist only inside a chart image.
 
 ## Frontend development without Node.js
 
