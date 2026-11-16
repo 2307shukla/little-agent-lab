@@ -165,6 +165,9 @@ def add_missing_columns():
             connection.execute(text(
                 "ALTER TABLE documents ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ"
             ))
+            # Workspace chats span several documents.
+            connection.execute(text("ALTER TABLE chat_sessions ALTER COLUMN document_id DROP NOT NULL"))
+            connection.execute(text("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS document_ids TEXT"))
 
 
 @asynccontextmanager
@@ -448,6 +451,32 @@ def regenerate_insights(document_id: int, db: Session = Depends(get_db)):
 
 RETRIEVAL_TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "5"))
 CANDIDATES_PER_METHOD = 8
+MAX_CANDIDATES_PER_METHOD = 20
+
+
+@dataclass
+class Scope:
+    """What a question is about: one document, or several (a workspace chat)."""
+
+    documents: list[models.Document]
+    workspace: bool = False
+
+    @property
+    def ids(self) -> list[int]:
+        return [doc.id for doc in self.documents]
+
+    @property
+    def by_id(self) -> dict[int, models.Document]:
+        return {doc.id: doc for doc in self.documents}
+
+    @property
+    def cache_key(self) -> int | str:
+        return self.documents[0].id if not self.workspace else "ws-" + "-".join(str(i) for i in sorted(self.ids))
+
+    @property
+    def candidates_per_method(self) -> int:
+        # More documents, more candidates, so every file has a chance before reranking.
+        return min(CANDIDATES_PER_METHOD + 4 * (len(self.documents) - 1), MAX_CANDIDATES_PER_METHOD)
 
 
 def reindex_from_file(doc: models.Document, db: Session) -> None:
@@ -457,21 +486,23 @@ def reindex_from_file(doc: models.Document, db: Session) -> None:
     db.commit()
 
 
-def load_chunks(document_id: int, db: Session) -> list[models.DocumentChunk]:
+def load_chunks(document_ids: list[int], db: Session) -> list[models.DocumentChunk]:
     return (db.query(models.DocumentChunk)
-            .filter(models.DocumentChunk.document_id == document_id)
-            .order_by(models.DocumentChunk.page, models.DocumentChunk.chunk_index).all())
+            .filter(models.DocumentChunk.document_id.in_(document_ids))
+            .order_by(models.DocumentChunk.document_id, models.DocumentChunk.page,
+                      models.DocumentChunk.chunk_index).all())
 
 
-def semantic_search(document_id: int, query: str) -> list[Passage]:
+def semantic_search(document_ids: list[int], query: str, limit: int = CANDIDATES_PER_METHOD) -> list[Passage]:
     query_vector = embed_texts([query], "search_query: ")[0]
+    match = {"value": document_ids[0]} if len(document_ids) == 1 else {"any": document_ids}
     response = qdrant_request(
         "POST",
         f"/collections/{QDRANT_COLLECTION}/points/query",
         json={
             "query": query_vector,
-            "filter": {"must": [{"key": "document_id", "match": {"value": document_id}}]},
-            "limit": CANDIDATES_PER_METHOD,
+            "filter": {"must": [{"key": "document_id", "match": match}]},
+            "limit": limit,
             "with_payload": True,
         },
     )
@@ -479,16 +510,18 @@ def semantic_search(document_id: int, query: str) -> list[Passage]:
     for hit in response.get("result", {}).get("points", []):
         payload = hit.get("payload", {})
         if payload.get("text") and payload.get("page"):
-            passages.append(Passage(payload["page"], payload.get("chunk_index", -1), payload["text"].strip()))
+            passages.append(Passage(payload["page"], payload.get("chunk_index", -1), payload["text"].strip(),
+                                    document_id=payload.get("document_id", document_ids[0])))
     return passages
 
 
-def keyword_search(chunks: list[models.DocumentChunk], query: str) -> list[Passage]:
-    ranked = bm25_rank(query, [chunk.text for chunk in chunks])[:CANDIDATES_PER_METHOD]
-    return [Passage(chunks[i].page, chunks[i].chunk_index, chunks[i].text) for i, _ in ranked]
+def keyword_search(chunks: list[models.DocumentChunk], query: str, limit: int = CANDIDATES_PER_METHOD) -> list[Passage]:
+    ranked = bm25_rank(query, [chunk.text for chunk in chunks])[:limit]
+    return [Passage(chunks[i].page, chunks[i].chunk_index, chunks[i].text, document_id=chunks[i].document_id)
+            for i, _ in ranked]
 
 
-def retrieve_passages(doc: models.Document, queries: list[str], db: Session,
+def retrieve_passages(scope: Scope, queries: list[str], db: Session,
                       limit: int = RETRIEVAL_TOP_K) -> list[Passage]:
     """Hybrid, multi-query search: every query runs through vector and keyword search and
     all rankings are merged with RRF. Searching with the original question as well as the
@@ -497,26 +530,49 @@ def retrieve_passages(doc: models.Document, queries: list[str], db: Session,
     Documents indexed before keyword search existed (no chunk rows, or vectors without
     chunk_index) are re-indexed once, with OCR, so both methods line up."""
     queries = list(dict.fromkeys(q for q in queries if q.strip()))
-    chunks = load_chunks(doc.id, db)
-    first = semantic_search(doc.id, queries[0]) if chunks else []
-    if not chunks or not first or all(p.chunk_index == -1 for p in first):
-        reindex_from_file(doc, db)
-        chunks = load_chunks(doc.id, db)
-        first = semantic_search(doc.id, queries[0])
-    rankings = [("semantic", first), ("keyword", keyword_search(chunks, queries[0]))]
+    per_method = scope.candidates_per_method
+    chunks = load_chunks(scope.ids, db)
+    indexed = {chunk.document_id for chunk in chunks}
+    for doc in scope.documents:
+        if doc.id not in indexed:
+            reindex_from_file(doc, db)
+    first = semantic_search(scope.ids, queries[0], per_method)
+    legacy = {p.document_id for p in first if p.chunk_index == -1}
+    stale = [doc for doc in scope.documents if doc.id in legacy] or ([] if first else scope.documents)
+    if stale or len(indexed) < len(scope.documents):
+        for doc in stale:
+            reindex_from_file(doc, db)
+        chunks = load_chunks(scope.ids, db)
+        first = semantic_search(scope.ids, queries[0], per_method)
+    rankings = [("semantic", first), ("keyword", keyword_search(chunks, queries[0], per_method))]
     for query in queries[1:]:
-        rankings += [("semantic", semantic_search(doc.id, query)), ("keyword", keyword_search(chunks, query))]
-    return reciprocal_rank_fusion(*rankings, limit=limit)
+        rankings += [("semantic", semantic_search(scope.ids, query, per_method)),
+                     ("keyword", keyword_search(chunks, query, per_method))]
+    return drop_duplicate_text(reciprocal_rank_fusion(*rankings, limit=limit * 2))[:limit]
 
 
-def select_context(doc: models.Document, question: str, search_query: str, db: Session,
+def drop_duplicate_text(passages: list[Passage]) -> list[Passage]:
+    """The same PDF uploaded twice yields identical passages; keep the best-ranked copy so
+    duplicates do not crowd out other sources or waste prompt tokens."""
+    seen: set[str] = set()
+    unique = []
+    for passage in passages:
+        fingerprint = " ".join(passage.text.lower().split())
+        if fingerprint not in seen:
+            seen.add(fingerprint)
+            unique.append(passage)
+    return unique
+
+
+def select_context(scope: Scope, question: str, search_query: str, db: Session,
                    parent=None) -> list[Passage]:
     """Hybrid search for recall, then cross-encoder reranking for precision."""
     use_reranker = reranker.RERANKER_ENABLED
     queries = list(dict.fromkeys([question, search_query]))
-    span = tracing.start("retrieve", "RETRIEVER", parent, input_value=queries)
+    span = tracing.start("retrieve", "RETRIEVER", parent, input_value=queries,
+                         **{"retrieval.document_count": len(scope.documents)})
     try:
-        candidates = retrieve_passages(doc, queries, db,
+        candidates = retrieve_passages(scope, queries, db,
                                        limit=reranker.RERANK_CANDIDATES if use_reranker else RETRIEVAL_TOP_K)
         tracing.set_documents(span, "retrieval.documents", candidates)
         tracing.finish(span, output=f"{len(candidates)} candidates")
@@ -546,10 +602,11 @@ def select_context(doc: models.Document, question: str, search_query: str, db: S
     return compressed
 
 
-def format_sources(doc: models.Document, passages: list[Passage]) -> list[dict]:
+def format_sources(scope: Scope, passages: list[Passage]) -> list[dict]:
+    by_id = scope.by_id
     return [{
-        "document_id": doc.id,
-        "filename": doc.filename,
+        "document_id": passage.document_id,
+        "filename": by_id[passage.document_id].filename if passage.document_id in by_id else "document",
         "page": passage.page,
         "excerpt": passage.text[:240],
         "matched_by": sorted(set(passage.matched_by)),
@@ -558,14 +615,25 @@ def format_sources(doc: models.Document, passages: list[Passage]) -> list[dict]:
     } for passage in passages]
 
 
-def excerpts_block(passages: list[Passage]) -> str:
-    return "<excerpts>\n" + "\n\n".join(f"[Page {p.page}] {p.text}" for p in passages) + "\n</excerpts>"
+def excerpts_block(scope: Scope, passages: list[Passage]) -> str:
+    if not scope.workspace:
+        return "<excerpts>\n" + "\n\n".join(f"[Page {p.page}] {p.text}" for p in passages) + "\n</excerpts>"
+    by_id = scope.by_id
+    labelled = [f"[{by_id[p.document_id].filename if p.document_id in by_id else 'document'}, Page {p.page}] {p.text}"
+                for p in passages]
+    return ("The excerpts come from several documents. Cite them as [file name, Page N].\n"
+            "<excerpts>\n" + "\n\n".join(labelled) + "\n</excerpts>")
 
 
 # --- Chat sessions ------------------------------------------------------------
 
 class AskRequest(QuestionRequest):
     session_id: str | None = Field(default=None, max_length=36)
+
+
+class WorkspaceAskRequest(AskRequest):
+    # Documents to search; omit for every processed document.
+    document_ids: list[int] | None = Field(default=None, max_length=200)
 
 
 def get_completed_document(document_id: int, db: Session) -> models.Document:
@@ -577,13 +645,39 @@ def get_completed_document(document_id: int, db: Session) -> models.Document:
     return doc
 
 
-def open_session(doc: models.Document, session_id: str | None, question: str, db: Session) -> models.ChatSession:
+def workspace_scope(document_ids: list[int] | None, db: Session) -> Scope:
+    query = db.query(models.Document).filter(models.Document.status == "completed")
+    if document_ids is not None:
+        query = query.filter(models.Document.id.in_(document_ids))
+    documents = query.order_by(models.Document.id).all()
+    if not documents:
+        raise HTTPException(status_code=409, detail="No processed documents to search. Upload and process a PDF first.")
+    return Scope(documents, workspace=True)
+
+
+def resolve_workspace_request(request: WorkspaceAskRequest, db: Session) -> Scope:
+    """A continued workspace chat keeps the documents it started with."""
+    if request.session_id:
+        session = db.get(models.ChatSession, request.session_id)
+        if session is None or session.document_id is not None:
+            raise HTTPException(status_code=404, detail="Workspace chat not found")
+        return workspace_scope(json.loads(session.document_ids) if session.document_ids else None, db)
+    return workspace_scope(request.document_ids, db)
+
+
+def open_session(scope: Scope, session_id: str | None, question: str, db: Session,
+                 requested_ids: list[int] | None = None) -> models.ChatSession:
     if session_id:
         session = db.get(models.ChatSession, session_id)
-        if session is None or session.document_id != doc.id:
+        expected = None if scope.workspace else scope.documents[0].id
+        if session is None or session.document_id != expected:
             raise HTTPException(status_code=404, detail="Chat session not found for this document")
         return session
-    session = models.ChatSession(document_id=doc.id, title=question[:80])
+    if scope.workspace:
+        session = models.ChatSession(document_id=None, title=question[:80],
+                                     document_ids=json.dumps(requested_ids) if requested_ids is not None else None)
+    else:
+        session = models.ChatSession(document_id=scope.documents[0].id, title=question[:80])
     db.add(session)
     db.commit()
     return session
@@ -627,11 +721,23 @@ def document_list_tool(db: Session) -> str:
     })
 
 
+def session_rows(sessions: list[models.ChatSession]) -> list[dict]:
+    return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
+             "document_ids": json.loads(s.document_ids) if s.document_ids else None} for s in sessions]
+
+
 @app.get("/documents/{document_id}/sessions")
 def list_sessions(document_id: int, db: Session = Depends(get_db)):
     sessions = (db.query(models.ChatSession).filter(models.ChatSession.document_id == document_id)
                 .order_by(models.ChatSession.updated_at.desc()).limit(30).all())
-    return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at} for s in sessions]
+    return session_rows(sessions)
+
+
+@app.get("/workspace/sessions")
+def list_workspace_sessions(db: Session = Depends(get_db)):
+    sessions = (db.query(models.ChatSession).filter(models.ChatSession.document_id.is_(None))
+                .order_by(models.ChatSession.updated_at.desc()).limit(30).all())
+    return session_rows(sessions)
 
 
 @app.get("/sessions/{session_id}/messages")
@@ -687,11 +793,12 @@ def cache_eligible(question: str, history: list) -> bool:
     return safety.CACHE_ENABLED and not history and not META_QUESTION_RE.search(question)
 
 
-def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=None) -> PreparedAnswer:
+def prepare_answer(scope: Scope, request: AskRequest, db: Session, root=None) -> PreparedAnswer:
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Question cannot be blank")
-    session = open_session(doc, request.session_id, question, db)
+    requested = getattr(request, "document_ids", None)
+    session = open_session(scope, request.session_id, question, db, requested)
     history = load_history(session.id, db)
     save_message(db, session, "user", question)
     if root is not None:
@@ -701,7 +808,7 @@ def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=
     embedding = None
     if cache_eligible(question, history):
         embedding = embed_texts([question], "search_query: ")[0]
-        hit = safety.cache_lookup(doc.id, OLLAMA_MODEL, question, embedding)
+        hit = safety.cache_lookup(scope.cache_key, OLLAMA_MODEL, question, embedding)
         if hit:
             if root is not None:
                 root.set_attribute("cache.hit", True)
@@ -714,11 +821,11 @@ def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=
         context = f'<tool_result name="{plan.tool_name}">\n{plan.tool_result}\n</tool_result>'
         sources: list[dict] = []
     else:
-        passages = select_context(doc, question, plan.search_query, db, parent=root)
+        passages = select_context(scope, question, plan.search_query, db, parent=root)
         if not passages:
-            raise HTTPException(status_code=409, detail="This document has no indexed text. Reprocess it before asking questions.")
-        context = excerpts_block(passages)
-        sources = format_sources(doc, passages)
+            raise HTTPException(status_code=409, detail="No indexed text found. Reprocess the documents before asking questions.")
+        context = excerpts_block(scope, passages)
+        sources = format_sources(scope, passages)
     return PreparedAnswer(session, plan, sources, build_answer_messages(question, history, context),
                           cache_embedding=embedding if plan.tool_result is None else None)
 
@@ -733,16 +840,19 @@ def answer_tokens(prepared: PreparedAnswer, stats: dict):
     yield from stream_chat_tokens(prepared.messages, stats)
 
 
-def remember_answer(doc: models.Document, request: AskRequest, prepared: PreparedAnswer,
+def remember_answer(scope: Scope, request: AskRequest, prepared: PreparedAnswer,
                     answer: str, reasoning: str | None) -> None:
     if prepared.cache_embedding is not None and not prepared.cached:
-        safety.cache_store(doc.id, OLLAMA_MODEL, request.question.strip(), prepared.cache_embedding,
+        safety.cache_store(scope.cache_key, OLLAMA_MODEL, request.question.strip(), prepared.cache_embedding,
                            answer, reasoning, prepared.sources)
 
 
-def start_ask_trace(doc: models.Document, request: AskRequest, streaming: bool):
-    return tracing.start("ask", "CHAIN", input_value=request.question.strip(),
-                         **{"document.id": doc.id, "document.filename": doc.filename, "ask.streaming": streaming})
+def start_ask_trace(scope: Scope, request: AskRequest, streaming: bool):
+    attributes = {"ask.streaming": streaming, "ask.workspace": scope.workspace,
+                  "document.ids": json.dumps(scope.ids)}
+    if not scope.workspace:
+        attributes.update({"document.id": scope.documents[0].id, "document.filename": scope.documents[0].filename})
+    return tracing.start("ask", "CHAIN", input_value=request.question.strip(), **attributes)
 
 
 def trace_answer(root, prepared: PreparedAnswer, answer: str, reasoning: str | None, stats: dict,
@@ -784,34 +894,32 @@ def split_reasoning(tokens) -> tuple[str, str | None]:
     return "".join(parts["answer"]).strip(), "".join(parts["thought"]).strip() or None
 
 
-@app.post("/documents/{document_id}/ask")
-def ask_document(document_id: int, request: AskRequest, http_request: Request, db: Session = Depends(get_db)):
-    doc = get_completed_document(document_id, db)
-    guard_request(request, http_request)
-    root = start_ask_trace(doc, request, streaming=False)
+def run_ask(scope: Scope, request: AskRequest, db: Session) -> dict:
+    root = start_ask_trace(scope, request, streaming=False)
     prepared, stats = None, {}
     try:
-        prepared = prepare_answer(doc, request, db, root)
+        prepared = prepare_answer(scope, request, db, root)
         answer, reasoning = split_reasoning(answer_tokens(prepared, stats))
         trace_answer(root, prepared, answer, reasoning, stats)
         if not answer:
             raise AssistantError("Ollama returned an empty answer.")
         save_message(db, prepared.session, "assistant", answer, reasoning, prepared.sources)
-        remember_answer(doc, request, prepared, answer, reasoning)
+        remember_answer(scope, request, prepared, answer, reasoning)
         tracing.finish(root, output=answer)
     except HTTPException as exc:
         tracing.finish(root, error=str(exc.detail))
         raise
     except (AssistantError, requests.RequestException) as exc:
-        print(f"Document question dependency failed: {type(exc).__name__}: {exc}")
+        print(f"Question dependency failed: {type(exc).__name__}: {exc}")
         tracing.finish(root, error=exc)
         raise dependency_error(exc) from exc
     except Exception as exc:
-        print(f"Document question failed for id={document_id}: {type(exc).__name__}: {exc}")
+        print(f"Question failed for documents {scope.ids}: {type(exc).__name__}: {exc}")
         tracing.finish(root, error=exc)
         raise HTTPException(status_code=500, detail="Could not answer this question") from exc
     return {
-        "document_id": document_id,
+        "document_id": None if scope.workspace else scope.documents[0].id,
+        "document_ids": scope.ids,
         "session_id": prepared.session.id,
         "question": request.question.strip(),
         "answer": answer,
@@ -829,35 +937,27 @@ def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
-@app.post("/documents/{document_id}/ask/stream")
-def ask_document_stream(document_id: int, request: AskRequest, http_request: Request):
+def stream_ask(scope: Scope, request: AskRequest, db: Session) -> StreamingResponse:
     """Server-Sent Events: meta (session, query, sources), then thought and token deltas,
-    then done. Errors after the stream has started arrive as an error event."""
-    # The generator owns its database session: request-scoped dependencies may be
-    # closed before a streaming response finishes.
-    db = SessionLocal()
-    try:
-        doc = get_completed_document(document_id, db)
-        guard_request(request, http_request)
-    except HTTPException:
-        db.close()
-        raise
+    then done. Errors after the stream has started arrive as an error event.
+    The generator owns `db` and closes it."""
 
     def events():
         parts: dict[str, list[str]] = {"thought": [], "answer": []}
         prepared = None
         finished = False
-        root = start_ask_trace(doc, request, streaming=True)
+        root = start_ask_trace(scope, request, streaming=True)
         stats: dict = {}
         error: BaseException | str | None = None
         try:
-            prepared = prepare_answer(doc, request, db, root)
+            prepared = prepare_answer(scope, request, db, root)
             yield sse("meta", {
                 "session_id": prepared.session.id,
                 "search_query": prepared.plan.search_query,
                 "tool": prepared.plan.tool_name,
                 "sources": prepared.sources,
                 "cached": bool(prepared.cached),
+                "document_ids": scope.ids,
             })
             splitter = ReasoningSplitter()
             for token in answer_tokens(prepared, stats):
@@ -872,7 +972,7 @@ def ask_document_stream(document_id: int, request: AskRequest, http_request: Req
                 raise AssistantError("Ollama returned an empty answer.")
             reasoning = "".join(parts["thought"]).strip() or None
             message = save_message(db, prepared.session, "assistant", answer, reasoning, prepared.sources)
-            remember_answer(doc, request, prepared, answer, reasoning)
+            remember_answer(scope, request, prepared, answer, reasoning)
             finished = True
             yield sse("done", {"message_id": message.id, "session_id": prepared.session.id})
         except HTTPException as exc:
@@ -884,7 +984,7 @@ def ask_document_stream(document_id: int, request: AskRequest, http_request: Req
             yield sse("error", {"detail": dependency_error(exc).detail, "status": 503})
         except Exception as exc:
             error = exc
-            print(f"Streaming question failed for id={document_id}: {type(exc).__name__}: {exc}")
+            print(f"Streaming question failed for documents {scope.ids}: {type(exc).__name__}: {exc}")
             yield sse("error", {"detail": "Could not answer this question", "status": 500})
         finally:
             answer_text = "".join(parts["answer"]).strip()
@@ -896,11 +996,10 @@ def ask_document_stream(document_id: int, request: AskRequest, http_request: Req
                 error = "client disconnected before the answer finished"
             tracing.finish(root, output=answer_text or None, error=None if finished else error)
             # Keep what was generated if the client disconnected mid-answer.
-            partial = answer_text
-            if prepared is not None and not finished and partial:
+            if prepared is not None and not finished and answer_text:
                 try:
-                    save_message(db, prepared.session, "assistant", partial + " [interrupted]",
-                                 "".join(parts["thought"]).strip() or None, prepared.sources)
+                    save_message(db, prepared.session, "assistant", answer_text + " [interrupted]",
+                                 reasoning_text, prepared.sources)
                 except Exception:
                     db.rollback()
             db.close()
@@ -909,3 +1008,42 @@ def ask_document_stream(document_id: int, request: AskRequest, http_request: Req
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.post("/documents/{document_id}/ask")
+def ask_document(document_id: int, request: AskRequest, http_request: Request, db: Session = Depends(get_db)):
+    doc = get_completed_document(document_id, db)
+    guard_request(request, http_request)
+    return run_ask(Scope([doc]), request, db)
+
+
+@app.post("/documents/{document_id}/ask/stream")
+def ask_document_stream(document_id: int, request: AskRequest, http_request: Request):
+    # The stream owns its database session: request-scoped dependencies may be closed
+    # before a streaming response finishes.
+    db = SessionLocal()
+    try:
+        doc = get_completed_document(document_id, db)
+        guard_request(request, http_request)
+    except HTTPException:
+        db.close()
+        raise
+    return stream_ask(Scope([doc]), request, db)
+
+
+@app.post("/ask")
+def ask_workspace(request: WorkspaceAskRequest, http_request: Request, db: Session = Depends(get_db)):
+    """Ask across every processed document, or the ones in document_ids."""
+    scope = resolve_workspace_request(request, db)
+    guard_request(request, http_request)
+    return run_ask(scope, request, db)
+
+
+@app.post("/ask/stream")
+def ask_workspace_stream(request: WorkspaceAskRequest, http_request: Request):
+    db = SessionLocal()
+    try:
+        scope = resolve_workspace_request(request, db)
+        guard_request(request, http_request)
+    except HTTPException:
+        db.close()
+        raise
+    return stream_ask(scope, request, db)

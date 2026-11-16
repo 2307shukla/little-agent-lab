@@ -98,8 +98,9 @@ def set_documents(span: Span, prefix: str, passages) -> None:
     """prefix: "retrieval.documents" or "reranker.output_documents"."""
     for i, p in enumerate(passages):
         score = p.rerank_score if prefix.startswith("reranker") and p.rerank_score is not None else p.score
-        span.set_attribute(f"{prefix}.{i}.document.id", f"page-{p.page}-chunk-{p.chunk_index}")
+        span.set_attribute(f"{prefix}.{i}.document.id", f"doc-{p.document_id}-page-{p.page}-chunk-{p.chunk_index}")
         span.set_attribute(f"{prefix}.{i}.document.content", _clip(p.text))
         span.set_attribute(f"{prefix}.{i}.document.score", float(score))
         span.set_attribute(f"{prefix}.{i}.document.metadata",
-                           json.dumps({"page": p.page, "matched_by": sorted(set(p.matched_by))}))
+                           json.dumps({"document_id": p.document_id, "page": p.page,
+                                       "matched_by": sorted(set(p.matched_by))}))

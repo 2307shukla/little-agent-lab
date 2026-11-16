@@ -62,17 +62,20 @@ class Passage:
     score: float = 0.0
     matched_by: list[str] = field(default_factory=list)
     rerank_score: float | None = None
+    document_id: int = 0
 
     @property
-    def key(self) -> tuple[int, int]:
-        return (self.page, self.chunk_index)
+    def key(self) -> tuple[int, int, int]:
+        # Includes the document so page 1 of two different files never collide.
+        return (self.document_id, self.page, self.chunk_index)
 
 
 def reciprocal_rank_fusion(*rankings: tuple[str, list[Passage]], limit: int) -> list[Passage]:
     merged: dict[tuple[int, int], Passage] = {}
     for name, ranking in rankings:
         for rank, passage in enumerate(ranking):
-            entry = merged.setdefault(passage.key, Passage(passage.page, passage.chunk_index, passage.text))
+            entry = merged.setdefault(passage.key, Passage(passage.page, passage.chunk_index, passage.text,
+                                                           document_id=passage.document_id))
             entry.score += 1.0 / (RRF_K + rank + 1)
             entry.matched_by.append(name)
     return sorted(merged.values(), key=lambda p: p.score, reverse=True)[:limit]

@@ -30,7 +30,8 @@ type ChatMessage = {
   pending?: boolean;
   error?: string;
 };
-type SessionRow = { session_id: string; title: string; updated_at: string };
+type SessionRow = { session_id: string; title: string; updated_at: string; document_ids?: number[] | null };
+type ChatScope = "document" | "workspace";
 type Entity = { name: string; type: string; detail?: string };
 type TimelineEvent = { date: string; event: string; page?: number | null };
 type Insights = {
@@ -85,6 +86,10 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  // "document": chat with the selected PDF. "workspace": ask across several PDFs at once.
+  const [chatScope, setChatScope] = useState<ChatScope>("document");
+  const [workspaceIds, setWorkspaceIds] = useState<number[] | null>(null); // null = all processed documents
+  const chatScopeRef = useRef<ChatScope>("document");
   const [askError, setAskError] = useState("");
   const [asking, setAsking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -236,14 +241,18 @@ export default function Home() {
     setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources })));
   }, []);
 
-  const loadSessions = useCallback(async (documentId: number, openLatest: boolean) => {
+  const loadSessions = useCallback(async (target: number | "workspace", openLatest: boolean) => {
     try {
-      const response = await fetch(`${API}/documents/${documentId}/sessions`);
+      const response = await fetch(target === "workspace" ? `${API}/workspace/sessions` : `${API}/documents/${target}/sessions`);
       if (!response.ok) return;
       const rows: SessionRow[] = await response.json();
-      if (activeDocumentRef.current !== documentId) return;
+      if (target === "workspace" ? chatScopeRef.current !== "workspace"
+        : chatScopeRef.current !== "document" || activeDocumentRef.current !== target) return;
       setSessions(rows);
-      if (openLatest && rows.length) await loadSession(rows[0].session_id);
+      if (openLatest && rows.length) {
+        if (target === "workspace") setWorkspaceIds(rows[0].document_ids ?? null);
+        await loadSession(rows[0].session_id);
+      }
     } catch {
       // Chat history is optional; asking still works without it.
     }
@@ -288,6 +297,8 @@ export default function Home() {
       setError(document.error ?? "");
       setPhase(document.status === "completed" ? "done" : document.status === "failed" ? "error" : document.status === "processing" ? "processing" : "idle");
       resetChat();
+      chatScopeRef.current = "document";
+      setChatScope("document");
       if (document.status === "completed") void loadSessions(documentId, true);
       if (document.status === "processing") {
         for (let attempt = 0; attempt < 180; attempt++) {
@@ -382,7 +393,8 @@ export default function Home() {
 
   async function sendQuestion(rawText: string, spoken: boolean) {
     const text = rawText.trim();
-    if (!selectedId || !text || asking) return;
+    const workspace = chatScope === "workspace";
+    if (!text || asking || (!workspace && !selectedId)) return;
     const documentId = selectedId;
     const assistantId = nextId();
     const update = (patch: (message: ChatMessage) => ChatMessage) =>
@@ -398,10 +410,12 @@ export default function Home() {
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const response = await fetch(`${API}/documents/${documentId}/ask/stream`, {
+      const response = await fetch(workspace ? `${API}/ask/stream` : `${API}/documents/${documentId}/ask/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: text, session_id: sessionId }),
+        body: JSON.stringify(workspace
+          ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds }
+          : { question: text, session_id: sessionId }),
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {
@@ -424,7 +438,8 @@ export default function Home() {
       update((m) => { finalText = m.content.trim(); return { ...m, pending: false, content: finalText }; });
       // A spoken question gets a spoken answer.
       if (spoken && finalText) window.setTimeout(() => void speak(assistantId, finalText), 0);
-      if (activeDocumentRef.current === documentId) void loadSessions(documentId, false);
+      if (workspace) void loadSessions("workspace", false);
+      else if (documentId && activeDocumentRef.current === documentId) void loadSessions(documentId, false);
     } catch (cause) {
       const stopped = controller.signal.aborted;
       update((m) => ({ ...m, pending: false, error: stopped ? undefined : (cause instanceof Error ? cause.message : "Could not answer this question."), content: m.content + (stopped ? " [stopped]" : "") }));
@@ -439,6 +454,33 @@ export default function Home() {
     setMessages([]);
     setSessionId(null);
     setAskError("");
+  }
+
+  function switchScope(scope: ChatScope) {
+    if (scope === chatScope) return;
+    resetChat();
+    chatScopeRef.current = scope;
+    setChatScope(scope);
+    if (scope === "workspace") {
+      setWorkspaceIds(null);
+      void loadSessions("workspace", true);
+    } else if (selectedId && result?.status === "completed") {
+      void loadSessions(selectedId, true);
+    }
+  }
+
+  function toggleWorkspaceDocument(documentId: number) {
+    const all = completedDocuments.map((d) => d.document_id);
+    const current = workspaceIds ?? all;
+    const next = current.includes(documentId) ? current.filter((id) => id !== documentId) : [...current, documentId];
+    if (next.length === 0) return; // keep at least one document
+    setWorkspaceIds(next.length === all.length ? null : next);
+  }
+
+  function selectSession(id: string) {
+    if (!id) { newChat(); return; }
+    if (chatScope === "workspace") setWorkspaceIds(sessions.find((row) => row.session_id === id)?.document_ids ?? null);
+    void loadSession(id);
   }
 
   async function retryProcessing() {
@@ -472,6 +514,9 @@ export default function Home() {
   }
 
   const busy = phase === "uploading" || phase === "processing";
+  const completedDocuments = documents.filter((d) => d.status === "completed");
+  const documentChatReady = result?.status === "completed" && !!selectedId;
+  const showChat = chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady;
   return (
     <main className="shell">
       <header className="topbar">
@@ -566,13 +611,20 @@ export default function Home() {
           )}
         </section>
       )}
-      {result?.status === "completed" && selectedId && (
-        <section className="panel ask-panel" aria-label="Ask this document">
+      {showChat && (
+        <section className="panel ask-panel" aria-label={chatScope === "workspace" ? "Ask across documents" : "Ask this document"}>
           <div className="panel-heading">
-            <div><span className="step">STEP 03 · DEEP READER</span><h2>Chat with this document</h2></div>
+            <div>
+              <span className="step">STEP 03 · DEEP READER</span>
+              <h2>{chatScope === "workspace" ? "Ask across your documents" : "Chat with this document"}</h2>
+              <div className="scope-toggle" role="tablist" aria-label="What to search">
+                <button type="button" role="tab" aria-selected={chatScope === "document"} className={chatScope === "document" ? "active" : ""} onClick={() => switchScope("document")} disabled={asking || !documentChatReady}>This document</button>
+                <button type="button" role="tab" aria-selected={chatScope === "workspace"} className={chatScope === "workspace" ? "active" : ""} onClick={() => switchScope("workspace")} disabled={asking}>All documents</button>
+              </div>
+            </div>
             <div className="chat-controls">
               {sessions.length > 0 && (
-                <select aria-label="Previous chats" value={sessionId ?? ""} onChange={(event) => event.target.value ? void loadSession(event.target.value) : newChat()} disabled={asking}>
+                <select aria-label="Previous chats" value={sessionId ?? ""} onChange={(event) => selectSession(event.target.value)} disabled={asking}>
                   <option value="">New chat</option>
                   {sessions.map((s) => <option key={s.session_id} value={s.session_id}>{s.title}</option>)}
                 </select>
@@ -580,8 +632,23 @@ export default function Home() {
               <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
             </div>
           </div>
+          {chatScope === "workspace" && (
+            <div className="scope-docs">
+              <span className="step">{sessionId ? "THIS CHAT SEARCHES" : "SEARCHING"} · {(workspaceIds ?? completedDocuments.map((d) => d.document_id)).length} OF {completedDocuments.length} DOCUMENTS</span>
+              <div className="entity-chips">
+                {completedDocuments.map((d) => {
+                  const included = workspaceIds === null || workspaceIds.includes(d.document_id);
+                  return (
+                    <button type="button" key={d.document_id} className={`doc-chip ${included ? "on" : ""}`} onClick={() => toggleWorkspaceDocument(d.document_id)} disabled={asking || !!sessionId} aria-pressed={included} title={sessionId ? "Start a new chat to change which documents are searched" : undefined}>
+                      {included ? "✓ " : ""}{d.filename}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="thread" aria-live="polite">
-            {messages.length === 0 && <p className="thread-empty">Ask anything about this document. Follow-up questions remember the conversation.</p>}
+            {messages.length === 0 && <p className="thread-empty">{chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
             {messages.map((m) => m.role === "user" ? (
               <div className="bubble user" key={m.id}>{m.content}</div>
             ) : (
@@ -637,7 +704,13 @@ export default function Home() {
         </section>
       )}
       <section className="panel history-panel">
-        <div className="panel-heading"><div><span className="step">YOUR WORKSPACE</span><h2>Recent documents</h2></div><span className="file-kind">{documents.length} SAVED</span></div>
+        <div className="panel-heading">
+          <div><span className="step">YOUR WORKSPACE</span><h2>Recent documents</h2></div>
+          <div className="chat-controls">
+            {completedDocuments.length > 1 && <button className="ghost-button" type="button" onClick={() => { switchScope("workspace"); window.setTimeout(() => document.querySelector(".ask-panel")?.scrollIntoView({ behavior: "smooth" }), 50); }}>Ask across all ↗</button>}
+            <span className="file-kind">{documents.length} SAVED</span>
+          </div>
+        </div>
         {documents.length === 0 ? <p className="history-empty">Uploaded documents will appear here.</p> : (
           <div className="history-list">
             {documents.map((document) => (

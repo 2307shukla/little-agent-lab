@@ -172,11 +172,12 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / norm if norm else 0.0
 
 
-def _cache_key(document_id: int, model: str) -> str:
-    return f"semcache:{model}:{document_id}"
+def _cache_key(scope: int | str, model: str) -> str:
+    """scope is a document id, or "ws-<ids>" for a workspace chat across documents."""
+    return f"semcache:{model}:{scope}"
 
 
-def cache_lookup(document_id: int, model: str, question: str, embedding: list[float]) -> dict | None:
+def cache_lookup(document_id: int | str, model: str, question: str, embedding: list[float]) -> dict | None:
     if not CACHE_ENABLED:
         return None
     signature = keyword_signature(question)
@@ -197,7 +198,7 @@ def cache_lookup(document_id: int, model: str, question: str, embedding: list[fl
     return {**best, "similarity": round(best_score, 4)}
 
 
-def cache_store(document_id: int, model: str, question: str, embedding: list[float],
+def cache_store(document_id: int | str, model: str, question: str, embedding: list[float],
                 answer: str, reasoning: str | None, sources: list[dict]) -> None:
     if not CACHE_ENABLED:
         return
@@ -220,10 +221,13 @@ def cache_invalidate(document_id: int, model: str | None = None) -> None:
         if model:
             s.delete(_cache_key(document_id, model))
         elif hasattr(s, "scan_iter"):
-            for key in s.scan_iter(f"semcache:*:{document_id}"):
-                s.delete(key)
+            # The document's own cache, and every workspace cache (they may include it).
+            for pattern in (f"semcache:*:{document_id}", "semcache:*:ws-*"):
+                for key in s.scan_iter(pattern):
+                    s.delete(key)
         else:
-            for key in [k for k in list(s.data) if k.startswith("semcache:") and k.endswith(f":{document_id}")]:
+            for key in [k for k in list(s.data) if k.startswith("semcache:")
+                        and (k.endswith(f":{document_id}") or ":ws-" in k)]:
                 s.delete(key)
     except Exception as exc:
         print(f"Semantic cache invalidation failed: {exc}")
