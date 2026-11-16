@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import os
@@ -12,7 +13,7 @@ import pymupdf
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
@@ -21,7 +22,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import insights, models, reranker, safety, tracing
+from . import figures, insights, models, reranker, safety, tracing, voice
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -173,6 +174,7 @@ async def lifespan(app: FastAPI):
     os.makedirs(storage_path, exist_ok=True)
     tracing.setup()
     reranker.warm_up_in_background()
+    voice.prepare_in_background()
     last_error = None
     for attempt in range(12):
         try:
@@ -203,7 +205,42 @@ def get_db():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "reranker": reranker.status(), "tracing": bool(tracing.PHOENIX_ENDPOINT)}
+    return {"status": "ok", "reranker": reranker.status(), "tracing": bool(tracing.PHOENIX_ENDPOINT),
+            "voice": voice.status()}
+
+
+# --- Voice ------------------------------------------------------------------------
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+    voice: str | None = Field(default=None, max_length=40)
+
+
+@app.get("/voice/status")
+def voice_status():
+    return voice.status()
+
+
+@app.post("/voice/transcribe")
+async def voice_transcribe(audio: UploadFile = File(...)):
+    data = await audio.read(voice.MAX_AUDIO_BYTES + 1)
+    if len(data) > voice.MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Recording is too long; keep questions under about a minute.")
+    try:
+        text = await asyncio.to_thread(voice.transcribe, data, audio.filename or "speech.webm",
+                                       audio.content_type or "audio/webm")
+    except voice.VoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"text": text}
+
+
+@app.post("/voice/speak")
+def voice_speak(request: SpeakRequest):
+    try:
+        audio = voice.synthesize(request.text, request.voice)
+    except voice.VoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(content=audio, media_type="audio/mpeg")
 
 @app.get("/documents")
 def list_documents(db: Session = Depends(get_db)):
@@ -312,6 +349,9 @@ def process_document_record(document_id: int, db: Session):
         with open(os.path.join(storage_path, doc.object_key), "rb") as stored_file:
             pdf_bytes = stored_file.read()
         page_texts = extract_pdf_page_texts(pdf_bytes)
+        # Charts and images become text too, so they can be searched and cited.
+        figure_extra = figures.figure_texts(pdf_bytes, len(page_texts), OLLAMA_URL)
+        page_texts = [text + extra for text, extra in zip(page_texts, figure_extra)]
         if not any(text.strip() for text in page_texts):
             raise HTTPException(status_code=422, detail="No readable text found, even after OCR. Check the scan quality and orientation.")
         summary_text = "\n\n".join(page_texts[:5]).strip()[:24000]

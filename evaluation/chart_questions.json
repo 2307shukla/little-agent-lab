@@ -1,0 +1,9 @@
+{
+  "document": "evaluation/fixtures/revenue_charts.pdf",
+  "note": "The revenue values exist only inside the chart image, so these cases pass only if figure descriptions work.",
+  "cases": [
+    {"question": "What was revenue in Q4 2026?", "expected_pages": [1], "expected_terms": ["210"]},
+    {"question": "Which quarter had the lowest revenue?", "expected_pages": [1], "expected_terms": ["Q3"]},
+    {"question": "What was revenue in Q2?", "expected_pages": [1], "expected_terms": ["150"]}
+  ]
+}

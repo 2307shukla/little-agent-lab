@@ -26,7 +26,7 @@ if (-not $tags) {
 if (-not $tags) { throw "Ollama did not start. Open Ollama and run this script again." }
 
 $installedModels = @($tags.models | ForEach-Object { $_.name })
-foreach ($model in @("llama3.1:8b", "llama3.2:3b", "nomic-embed-text:latest")) {
+foreach ($model in @("llama3.1:8b", "llama3.2:3b", "nomic-embed-text:latest", "qwen2.5vl:3b")) {
     if ($installedModels -notcontains $model) {
         Write-Host "Downloading Ollama model $model..."
         ollama pull $model

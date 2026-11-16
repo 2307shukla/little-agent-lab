@@ -75,5 +75,80 @@ def build(path: Path) -> None:
     print(f"Wrote {path} ({len(PAGES)} pages)")
 
 
+QUARTERS = [("Q1", 120), ("Q2", 150), ("Q3", 90), ("Q4", 210)]
+
+
+def bar_chart_png() -> bytes:
+    """A raster bar chart. Its values exist only as pixels, not as PDF text."""
+    import io
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    width, height = 900, 560
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    title_font = ImageFont.load_default(size=30)
+    font = ImageFont.load_default(size=24)
+    draw.text((40, 20), "Quarterly revenue 2026 (thousand USD)", fill="black", font=title_font)
+    base, top, left = 480, 90, 90
+    draw.line((left, top, left, base), fill="black", width=3)
+    draw.line((left, base, width - 40, base), fill="black", width=3)
+    scale = (base - top) / 240
+    for i, (quarter, value) in enumerate(QUARTERS):
+        x0 = left + 50 + i * 190
+        y0 = base - value * scale
+        draw.rectangle((x0, y0, x0 + 110, base), fill=(76, 128, 70))
+        draw.text((x0 + 30, y0 - 34), str(value), fill="black", font=font)
+        draw.text((x0 + 35, base + 12), quarter, fill="black", font=font)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def logo_png() -> bytes:
+    """A small logo that should be skipped as decorative."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (64, 64), (24, 62, 55))
+    ImageDraw.Draw(image).ellipse((14, 14, 50, 50), fill=(201, 243, 106))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def build_chart_report(path: Path) -> None:
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(pymupdf.Rect(500, 30, 540, 70), stream=logo_png())
+    page.insert_textbox(pymupdf.Rect(56, 56, 480, 110), "Northstar Design Studio - 2026 Revenue Review",
+                        fontsize=16, fontname="helv")
+    page.insert_textbox(pymupdf.Rect(56, 110, 539, 200),
+                        "This fictional report reviews studio revenue for 2026. The chart below shows revenue "
+                        "for each quarter. Values are only shown in the chart.", fontsize=10.5, fontname="helv")
+    page.insert_image(pymupdf.Rect(56, 210, 539, 510), stream=bar_chart_png())
+
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(pymupdf.Rect(500, 30, 540, 70), stream=logo_png())  # same logo again: deduplicated
+    page.insert_textbox(pymupdf.Rect(56, 56, 539, 110), "Studio headcount", fontsize=16, fontname="helv")
+    # A chart drawn with vector paths rather than embedded as an image.
+    shape = page.new_shape()
+    left, base = 90, 460
+    shape.draw_line((left, 160), (left, base))
+    shape.draw_line((left, base), (520, base))
+    for i in range(1, 6):
+        shape.draw_line((left - 5, base - i * 55), (left, base - i * 55))
+    for i, people in enumerate([18, 22, 27, 34, 41]):
+        x = left + 40 + i * 80
+        shape.draw_rect(pymupdf.Rect(x, base - people * 6, x + 45, base))
+    shape.finish(color=(0, 0, 0), fill=(0.3, 0.5, 0.27))
+    shape.commit()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(path)
+    print(f"Wrote {path} (2 pages, raster chart, vector chart, repeated logo)")
+
+
 if __name__ == "__main__":
     build(Path("evaluation/fixtures/northstar_handbook.pdf"))
+    build_chart_report(Path("evaluation/fixtures/revenue_charts.pdf"))
