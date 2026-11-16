@@ -16,8 +16,16 @@ def request_answer(api: str, document_id: int, question: str) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(request, timeout=300) as response:
-        return json.loads(response.read().decode("utf-8"))
+    for attempt in range(5):
+        try:
+            with urlopen(request, timeout=300) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            if exc.code != 429 or attempt == 4:
+                raise
+            wait = int(exc.headers.get("Retry-After", "10"))
+            print(f"   rate limited, waiting {wait}s")
+            time.sleep(wait)
 
 
 def main() -> int:

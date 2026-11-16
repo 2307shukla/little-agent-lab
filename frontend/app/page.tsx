@@ -26,6 +26,7 @@ type ChatMessage = {
   sources?: Source[];
   searchQuery?: string | null;
   tool?: string | null;
+  cached?: boolean;
   pending?: boolean;
   error?: string;
 };
@@ -322,7 +323,7 @@ export default function Home() {
       await readEventStream(response, (event, data) => {
         if (event === "meta") {
           setSessionId(data.session_id);
-          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool }));
+          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached }));
         } else if (event === "thought") {
           update((m) => ({ ...m, reasoning: (m.reasoning ?? "") + data.text }));
         } else if (event === "token") {
@@ -494,8 +495,8 @@ export default function Home() {
               <div className="bubble user" key={m.id}>{m.content}</div>
             ) : (
               <div className="bubble assistant" key={m.id}>
-                {(m.tool || (m.searchQuery && m.pending)) && (
-                  <div className="trace">{m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
+                {(m.cached || m.tool || (m.searchQuery && m.pending)) && (
+                  <div className="trace">{m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
                 )}
                 {m.reasoning ? (
                   <details className="reasoning" open={m.pending && !m.content}>

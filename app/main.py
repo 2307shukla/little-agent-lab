@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 import pymupdf
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image
@@ -21,8 +21,8 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import insights, models, reranker, tracing
-from .assistant import (HISTORY_MESSAGES, AssistantError, Plan, ReasoningSplitter,
+from . import insights, models, reranker, safety, tracing
+from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
 from .retrieval import Passage, bm25_rank, reciprocal_rank_fusion
@@ -111,6 +111,7 @@ def index_document(document_id: int, page_texts: list[str], db: Session) -> int:
     if not chunks:
         raise HTTPException(status_code=422, detail="No selectable text found in this PDF")
 
+    safety.cache_invalidate(document_id)  # cached answers may not match the new text
     db.query(models.DocumentChunk).filter(models.DocumentChunk.document_id == document_id).delete(
         synchronize_session=False)
     db.add_all(models.DocumentChunk(document_id=document_id, page=page, chunk_index=index, text=text)
@@ -614,6 +615,27 @@ class PreparedAnswer:
     plan: Plan
     sources: list[dict]
     messages: list[dict]
+    cached: dict | None = None               # semantic-cache hit: reuse this answer
+    cache_embedding: list[float] | None = None  # set when the answer may be cached afterwards
+
+
+def guard_request(request: AskRequest, http_request: Request) -> None:
+    """Rate limit and prompt-injection check, before anything is stored or sent to Ollama."""
+    client_id = http_request.client.host if http_request.client else "unknown"
+    wait = safety.check_rate_limit(client_id)
+    if wait is not None:
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
+                            detail=f"Too many questions. Please wait {wait} seconds and try again.")
+    matched = safety.injection_reason(request.question)
+    if matched:
+        span = tracing.start("guardrail", "GUARDRAIL", input_value=request.question, **{"guardrail.match": matched})
+        tracing.finish(span, error="blocked: possible prompt injection")
+        raise HTTPException(status_code=400, detail=safety.GUARDRAIL_MESSAGE)
+
+
+def cache_eligible(question: str, history: list) -> bool:
+    # Follow-ups depend on the conversation and tool answers on live data, so neither is cached.
+    return safety.CACHE_ENABLED and not history and not META_QUESTION_RE.search(question)
 
 
 def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=None) -> PreparedAnswer:
@@ -627,6 +649,17 @@ def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=
         root.set_attribute("session.id", session.id)
         root.set_attribute("chat.history_messages", len(history))
 
+    embedding = None
+    if cache_eligible(question, history):
+        embedding = embed_texts([question], "search_query: ")[0]
+        hit = safety.cache_lookup(doc.id, OLLAMA_MODEL, question, embedding)
+        if hit:
+            if root is not None:
+                root.set_attribute("cache.hit", True)
+                root.set_attribute("cache.similarity", hit["similarity"])
+                root.set_attribute("cache.matched_question", hit["question"])
+            return PreparedAnswer(session, Plan(search_query=question), hit["sources"], [], cached=hit)
+
     plan = plan_question(question, history, run_tool=lambda name: document_list_tool(db), parent=root)
     if plan.tool_result is not None:
         context = f'<tool_result name="{plan.tool_name}">\n{plan.tool_result}\n</tool_result>'
@@ -637,7 +670,24 @@ def prepare_answer(doc: models.Document, request: AskRequest, db: Session, root=
             raise HTTPException(status_code=409, detail="This document has no indexed text. Reprocess it before asking questions.")
         context = excerpts_block(passages)
         sources = format_sources(doc, passages)
-    return PreparedAnswer(session, plan, sources, build_answer_messages(question, history, context))
+    return PreparedAnswer(session, plan, sources, build_answer_messages(question, history, context),
+                          cache_embedding=embedding if plan.tool_result is None else None)
+
+
+def answer_tokens(prepared: PreparedAnswer, stats: dict):
+    """The answer text: replayed from the cache, or streamed from Ollama."""
+    if prepared.cached:
+        reasoning = prepared.cached.get("reasoning")
+        yield (f"<thought>{reasoning}</thought>" if reasoning else "") + f"<answer>{prepared.cached['answer']}</answer>"
+        return
+    yield from stream_chat_tokens(prepared.messages, stats)
+
+
+def remember_answer(doc: models.Document, request: AskRequest, prepared: PreparedAnswer,
+                    answer: str, reasoning: str | None) -> None:
+    if prepared.cache_embedding is not None and not prepared.cached:
+        safety.cache_store(doc.id, OLLAMA_MODEL, request.question.strip(), prepared.cache_embedding,
+                           answer, reasoning, prepared.sources)
 
 
 def start_ask_trace(doc: models.Document, request: AskRequest, streaming: bool):
@@ -648,6 +698,11 @@ def start_ask_trace(doc: models.Document, request: AskRequest, streaming: bool):
 def trace_answer(root, prepared: PreparedAnswer, answer: str, reasoning: str | None, stats: dict,
                  error: BaseException | None = None) -> None:
     """Record the answer LLM call as a child span; Ollama's counters give token usage."""
+    if prepared.cached:
+        span = tracing.start("semantic-cache", "RETRIEVER", root, input_value=prepared.cached["question"],
+                             **{"cache.similarity": prepared.cached["similarity"]})
+        tracing.finish(span, output=answer)
+        return
     span = tracing.start("answer", "LLM", root, input_value=prepared.messages[-1]["content"])
     output = (f"<thought>{reasoning}</thought>\n" if reasoning else "") + answer
     tracing.set_llm(span, OLLAMA_MODEL, prepared.messages, output, stats)
@@ -674,17 +729,19 @@ def split_reasoning(tokens) -> tuple[str, str | None]:
 
 
 @app.post("/documents/{document_id}/ask")
-def ask_document(document_id: int, request: AskRequest, db: Session = Depends(get_db)):
+def ask_document(document_id: int, request: AskRequest, http_request: Request, db: Session = Depends(get_db)):
     doc = get_completed_document(document_id, db)
+    guard_request(request, http_request)
     root = start_ask_trace(doc, request, streaming=False)
     prepared, stats = None, {}
     try:
         prepared = prepare_answer(doc, request, db, root)
-        answer, reasoning = split_reasoning(stream_chat_tokens(prepared.messages, stats))
+        answer, reasoning = split_reasoning(answer_tokens(prepared, stats))
         trace_answer(root, prepared, answer, reasoning, stats)
         if not answer:
             raise AssistantError("Ollama returned an empty answer.")
         save_message(db, prepared.session, "assistant", answer, reasoning, prepared.sources)
+        remember_answer(doc, request, prepared, answer, reasoning)
         tracing.finish(root, output=answer)
     except HTTPException as exc:
         tracing.finish(root, error=str(exc.detail))
@@ -706,6 +763,7 @@ def ask_document(document_id: int, request: AskRequest, db: Session = Depends(ge
         "search_query": prepared.plan.search_query,
         "tool": prepared.plan.tool_name,
         "sources": prepared.sources,
+        "cached": bool(prepared.cached),
         # Kept for scripts written against the original response shape.
         "citations": [{"page": s["page"], "excerpt": s["excerpt"]} for s in prepared.sources],
     }
@@ -716,7 +774,7 @@ def sse(event: str, data: dict) -> str:
 
 
 @app.post("/documents/{document_id}/ask/stream")
-def ask_document_stream(document_id: int, request: AskRequest):
+def ask_document_stream(document_id: int, request: AskRequest, http_request: Request):
     """Server-Sent Events: meta (session, query, sources), then thought and token deltas,
     then done. Errors after the stream has started arrive as an error event."""
     # The generator owns its database session: request-scoped dependencies may be
@@ -724,6 +782,7 @@ def ask_document_stream(document_id: int, request: AskRequest):
     db = SessionLocal()
     try:
         doc = get_completed_document(document_id, db)
+        guard_request(request, http_request)
     except HTTPException:
         db.close()
         raise
@@ -742,9 +801,10 @@ def ask_document_stream(document_id: int, request: AskRequest):
                 "search_query": prepared.plan.search_query,
                 "tool": prepared.plan.tool_name,
                 "sources": prepared.sources,
+                "cached": bool(prepared.cached),
             })
             splitter = ReasoningSplitter()
-            for token in stream_chat_tokens(prepared.messages, stats):
+            for token in answer_tokens(prepared, stats):
                 for kind, text in splitter.feed(token):
                     parts[kind].append(text)
                     yield sse("thought" if kind == "thought" else "token", {"text": text})
@@ -754,8 +814,9 @@ def ask_document_stream(document_id: int, request: AskRequest):
             answer = "".join(parts["answer"]).strip()
             if not answer:
                 raise AssistantError("Ollama returned an empty answer.")
-            message = save_message(db, prepared.session, "assistant", answer,
-                                   "".join(parts["thought"]).strip() or None, prepared.sources)
+            reasoning = "".join(parts["thought"]).strip() or None
+            message = save_message(db, prepared.session, "assistant", answer, reasoning, prepared.sources)
+            remember_answer(doc, request, prepared, answer, reasoning)
             finished = True
             yield sse("done", {"message_id": message.id, "session_id": prepared.session.id})
         except HTTPException as exc:

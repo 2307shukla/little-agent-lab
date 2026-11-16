@@ -13,12 +13,14 @@ os.environ["STORAGE_DIR"] = str(Path(_tmp, "uploads"))
 os.environ["MAX_UPLOAD_MB"] = "1"
 # Never download the real reranker model in unit tests; tests that need it use a fake.
 os.environ["RERANKER_ENABLED"] = "false"
+os.environ["RATE_LIMIT_PER_MINUTE"] = "0"  # safety tests enable it explicitly
+os.environ.pop("REDIS_URL", None)
 os.environ.pop("PHOENIX_COLLECTOR_ENDPOINT", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import main, models  # noqa: E402
+from app import main, models, safety  # noqa: E402
 from app.database import Base, SessionLocal, engine  # noqa: E402
 
 PDF = b"%PDF-1.4\n%test\n"
@@ -29,6 +31,7 @@ def fresh_db():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     os.makedirs(main.storage_path, exist_ok=True)
+    safety.reset_store_for_tests()
     yield
 
 
