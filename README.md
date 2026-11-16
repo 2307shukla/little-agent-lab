@@ -71,7 +71,7 @@ Every question is traced to Arize Phoenix at <http://localhost:6006> (project `l
 `evaluation/handbook_questions.json` holds 14 cases against `evaluation/fixtures/northstar_handbook.pdf` (a fictional six-page handbook built by `scripts/make_eval_fixture.py`), including one question the handbook does not answer. Upload the handbook, then run:
 
 ```powershell
-python scripts\evaluate_qa.py --document-id <handbook id> --cases evaluation\handbook_questions.json --out evaluationeport.json
+python scripts\evaluate_qa.py --document-id <handbook id> --cases evaluation\handbook_questions.json --out evaluation\report.json
 ```
 
 It reports full correctness, top-source accuracy, term recall and latency per question.
