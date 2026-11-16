@@ -21,7 +21,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import models, reranker, tracing
+from . import insights, models, reranker, tracing
 from .assistant import (HISTORY_MESSAGES, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -353,6 +353,54 @@ def process_document_record(document_id: int, db: Session):
             db.commit()
         print(f"Document processing failed for id={document_id}: {type(exc).__name__}: {exc}")
         raise HTTPException(status_code=500, detail="Document processing failed") from exc
+
+
+# --- Insights -------------------------------------------------------------------
+
+INSIGHTS_STALE_SECONDS = 20 * 60
+
+
+def queue_insights(document_id: int, db: Session) -> models.DocumentInsight:
+    """Mark insights pending and hand the job to the worker. A queue failure is recorded,
+    not raised: insights are optional and must not break processing or questions."""
+    insight = insights.mark(db, document_id, "pending", error=None)
+    try:
+        from .worker import generate_insights_task
+        generate_insights_task.delay(document_id)
+    except Exception as exc:
+        print(f"Could not queue insights for id={document_id}: {type(exc).__name__}: {exc}")
+        insight = insights.mark(db, document_id, "failed",
+                                error="Could not queue insight generation; check that Redis and the worker are running.")
+    return insight
+
+
+def insights_busy(insight: models.DocumentInsight | None) -> bool:
+    if insight is None or insight.status not in {"pending", "running"}:
+        return False
+    updated = insight.updated_at
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - updated < timedelta(seconds=INSIGHTS_STALE_SECONDS)
+
+
+@app.get("/documents/{document_id}/insights")
+def get_insights(document_id: int, db: Session = Depends(get_db)):
+    doc = db.get(models.Document, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    insight = db.get(models.DocumentInsight, document_id)
+    # Documents processed before this feature get their insights on first view.
+    if insight is None and doc.status == "completed":
+        insight = queue_insights(document_id, db)
+    return insights.insight_json(insight, document_id)
+
+
+@app.post("/documents/{document_id}/insights")
+def regenerate_insights(document_id: int, db: Session = Depends(get_db)):
+    doc = get_completed_document(document_id, db)
+    if insights_busy(db.get(models.DocumentInsight, doc.id)):
+        raise HTTPException(status_code=409, detail="Insights are already being generated")
+    return insights.insight_json(queue_insights(doc.id, db), doc.id)
 
 
 # --- Retrieval ----------------------------------------------------------------

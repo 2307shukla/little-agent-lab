@@ -16,10 +16,26 @@ celery_app = Celery(
 @celery_app.task(name="little_agent_lab.process_document")
 def process_document_task(document_id: int):
     from .database import SessionLocal
-    from .main import process_document_record
+    from .main import process_document_record, queue_insights
 
     db = SessionLocal()
     try:
-        return process_document_record(document_id, db)
+        result = process_document_record(document_id, db)
+        # The "deep dive" runs as its own job so the summary and chat are usable sooner.
+        queue_insights(document_id, db)
+        return result
+    finally:
+        db.close()
+
+
+@celery_app.task(name="little_agent_lab.generate_insights")
+def generate_insights_task(document_id: int):
+    from .database import SessionLocal
+    from .insights import generate_insights
+
+    db = SessionLocal()
+    try:
+        generate_insights(document_id, db)
+        return {"document_id": document_id, "status": "completed"}
     finally:
         db.close()

@@ -38,6 +38,21 @@ class DocumentChunk(Base):
     text: Mapped[str] = mapped_column(Text)
 
 
+class DocumentInsight(Base):
+    """Background "deep dive" results: executive summary, key entities and a timeline."""
+
+    __tablename__ = "document_insights"
+
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|running|completed|failed
+    executive_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    entities_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    timeline_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
 

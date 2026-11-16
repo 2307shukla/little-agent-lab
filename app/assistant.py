@@ -88,12 +88,14 @@ class Plan:
 
 
 def ollama_chat(messages: list[dict], *, model: str, stream: bool, tools: list | None = None,
-                options: dict | None = None):
+                options: dict | None = None, response_format: dict | None = None):
     body: dict = {"model": model, "messages": messages, "stream": stream}
     if tools:
         body["tools"] = tools
     if options:
         body["options"] = options
+    if response_format:
+        body["format"] = response_format  # JSON schema: Ollama structured outputs
     try:
         response = requests.post(f"{OLLAMA_URL}/api/chat", json=body, stream=stream, timeout=(5, 300))
         response.raise_for_status()
