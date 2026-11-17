@@ -35,7 +35,8 @@ type ChatMessage = {
   error?: string;
 };
 type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null };
-type ChatScope = "document" | "workspace";
+type ChatScope = "general" | "document" | "workspace";
+type ChatTarget = number | "workspace" | "general";
 type QueueItem = { id: string; name: string; kind: "pdf" | "sheet" | "other"; status: "waiting" | "uploading" | "queued" | "done" | "error"; message?: string };
 type Theme = "system" | "light" | "dark";
 const isPdf = (f: File) => f.name.toLowerCase().endsWith(".pdf");
@@ -110,9 +111,9 @@ export default function Home() {
   const [renamingChat, setRenamingChat] = useState<string | null>(null);
   const [chatTitleDraft, setChatTitleDraft] = useState("");
   // "document": chat with the selected PDF. "workspace": ask across several PDFs at once.
-  const [chatScope, setChatScope] = useState<ChatScope>("document");
+  const [chatScope, setChatScope] = useState<ChatScope>("general");
   const [workspaceIds, setWorkspaceIds] = useState<number[] | null>(null); // null = all processed documents
-  const chatScopeRef = useRef<ChatScope>("document");
+  const chatScopeRef = useRef<ChatScope>("general");
   const [askError, setAskError] = useState("");
   const [asking, setAsking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -164,7 +165,7 @@ export default function Home() {
   }
 
   function exportChat() {
-    const title = chatScope === "workspace" ? "Workspace chat" : `Chat about ${result?.filename ?? "document"}`;
+    const title = chatScope === "general" ? "Chat" : chatScope === "workspace" ? "Workspace chat" : `Chat about ${result?.filename ?? "document"}`;
     const lines = [`# ${title}`, "", `_Exported ${new Date().toLocaleString()} from Little Agent Lab_`, ""];
     for (const m of messages) {
       if (m.role === "user") { lines.push(`## Q: ${m.content}`, ""); continue; }
@@ -419,14 +420,15 @@ export default function Home() {
     setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources })));
   }, []);
 
-  const loadSessions = useCallback(async (target: number | "workspace", openLatest: boolean) => {
+  const loadSessions = useCallback(async (target: ChatTarget, openLatest: boolean) => {
     try {
       const query = chatQueryRef.current.trim();
-      const base = target === "workspace" ? `${API}/workspace/sessions` : `${API}/documents/${target}/sessions`;
+      const base = target === "general" ? `${API}/chat/sessions` : target === "workspace" ? `${API}/workspace/sessions` : `${API}/documents/${target}/sessions`;
       const response = await fetch(query ? `${base}?q=${encodeURIComponent(query)}` : base);
       if (!response.ok) return;
       const rows: SessionRow[] = await response.json();
-      if (target === "workspace" ? chatScopeRef.current !== "workspace"
+      if (target === "general" ? chatScopeRef.current !== "general"
+        : target === "workspace" ? chatScopeRef.current !== "workspace"
         : chatScopeRef.current !== "document" || activeDocumentRef.current !== target) return;
       if (query !== chatQueryRef.current.trim()) return; // a newer search is on its way
       setSessions(rows);
@@ -501,7 +503,7 @@ export default function Home() {
     resetChat();
   }
 
-  const openDocument = useCallback(async (documentId: number) => {
+  const openDocument = useCallback(async (documentId: number, switchChat = true) => {
     activeDocumentRef.current = documentId;
     try {
       const response = await fetch(`${API}/documents/${documentId}`);
@@ -514,10 +516,12 @@ export default function Home() {
       setResult(document);
       setError(document.error ?? "");
       setPhase(document.status === "completed" ? "done" : document.status === "failed" ? "error" : document.status === "processing" ? "processing" : "idle");
-      resetChat();
-      chatScopeRef.current = "document";
-      setChatScope("document");
-      if (document.status === "completed") void loadSessions(documentId, true);
+      if (switchChat) {
+        resetChat();
+        chatScopeRef.current = "document";
+        setChatScope("document");
+        if (document.status === "completed") void loadSessions(documentId, true);
+      }
       if (document.status === "processing") {
         for (let attempt = 0; attempt < 180; attempt++) {
           await new Promise((resolve) => window.setTimeout(resolve, 2000));
@@ -555,10 +559,11 @@ export default function Home() {
     let active = true;
     void refreshDocuments().then((rows) => {
       const latest = rows.find((row) => row.status === "completed");
-      if (active && latest) void openDocument(latest.document_id);
+      if (active && latest) void openDocument(latest.document_id, false);  // the chat stays on "Just chat"
     });
+    void loadSessions("general", true);
     return () => { active = false; };
-  }, [openDocument, refreshDocuments]);
+  }, [openDocument, refreshDocuments, loadSessions]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -612,7 +617,8 @@ export default function Home() {
   async function sendQuestion(rawText: string, spoken: boolean) {
     const text = rawText.trim();
     const workspace = chatScope === "workspace";
-    if (!text || asking || (!workspace && !selectedId)) return;
+    const generalChat = chatScope === "general";
+    if (!text || asking || (chatScope === "document" && !selectedId)) return;
     const documentId = selectedId;
     const assistantId = nextId();
     const update = (patch: (message: ChatMessage) => ChatMessage) =>
@@ -628,10 +634,12 @@ export default function Home() {
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const response = await fetch(workspace ? `${API}/ask/stream` : `${API}/documents/${documentId}/ask/stream`, {
+      const response = await fetch(generalChat ? `${API}/chat/stream` : workspace ? `${API}/ask/stream` : `${API}/documents/${documentId}/ask/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(workspace
+        body: JSON.stringify(generalChat
+          ? { question: text, session_id: sessionId }
+          : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
           : { question: text, session_id: sessionId, allow_web: allowWeb }),
         signal: controller.signal,
@@ -656,7 +664,8 @@ export default function Home() {
       update((m) => { finalText = m.content.trim(); return { ...m, pending: false, content: finalText }; });
       // A spoken question gets a spoken answer.
       if (spoken && finalText) window.setTimeout(() => void speak(assistantId, finalText), 0);
-      if (workspace) void loadSessions("workspace", false);
+      if (generalChat) void loadSessions("general", false);
+      else if (workspace) void loadSessions("workspace", false);
       else if (documentId && activeDocumentRef.current === documentId) void loadSessions(documentId, false);
     } catch (cause) {
       const stopped = controller.signal.aborted;
@@ -733,7 +742,9 @@ export default function Home() {
     resetChat();
     chatScopeRef.current = scope;
     setChatScope(scope);
-    if (scope === "workspace") {
+    if (scope === "general") {
+      void loadSessions("general", true);
+    } else if (scope === "workspace") {
       setWorkspaceIds(null);
       void loadSessions("workspace", true);
     } else if (selectedId && result?.status === "completed") {
@@ -755,11 +766,11 @@ export default function Home() {
     void loadSession(id);
   }
 
-  const chatTarget = (): number | "workspace" | null => chatScope === "workspace" ? "workspace" : selectedId;
+  const chatTarget = (): ChatTarget | null => chatScope === "document" ? selectedId : chatScope;
 
   useEffect(() => {
     chatQueryRef.current = chatQuery;
-    const target = chatScope === "workspace" ? "workspace" : selectedId;
+    const target: ChatTarget | null = chatScope === "document" ? selectedId : chatScope;
     if (target === null) return;
     const timer = setTimeout(() => void loadSessions(target, false), 250);
     return () => clearTimeout(timer);
@@ -832,7 +843,7 @@ export default function Home() {
   const busy = phase === "uploading" || phase === "processing";
   const completedDocuments = documents.filter((d) => d.status === "completed");
   const documentChatReady = result?.status === "completed" && !!selectedId;
-  const showChat = chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady;
+  const showChat = chatScope === "general" || (chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady);
   return (
     <main className="shell">
       <header className="topbar">
@@ -859,8 +870,141 @@ export default function Home() {
       <section className="intro">
         <div className="eyebrow"><span>01</span> DOCUMENT EXPERIMENT</div>
         <h1>Give a document<br /><em>a little intelligence.</em></h1>
-        <p className="lead">Upload a PDF, get a local summary, then ask questions and check the cited pages.</p>
+        <p className="lead">Chat with a private AI that runs on this computer, or upload a PDF to get a summary and answers that cite the pages.</p>
       </section>
+      {showChat && (
+        <section className="panel ask-panel" id="chat" aria-label={chatScope === "general" ? "Chat" : chatScope === "workspace" ? "Ask across documents" : "Ask this document"}>
+          <div className="panel-heading">
+            <div>
+              <span className="step">{chatScope === "general" ? "ASK ANYTHING · RUNS ON THIS COMPUTER" : "DEEP READER · ANSWERS CITE THE PAGES"}</span>
+              <h2>{chatScope === "general" ? "Chat with the assistant" : chatScope === "workspace" ? "Ask across your documents" : `Chat with ${result?.filename ?? "this document"}`}</h2>
+              <div className="scope-toggle" role="tablist" aria-label="What to search">
+                <button type="button" role="tab" aria-selected={chatScope === "general"} className={chatScope === "general" ? "active" : ""} onClick={() => switchScope("general")} disabled={asking}>Just chat</button>
+                <button type="button" role="tab" aria-selected={chatScope === "document"} className={chatScope === "document" ? "active" : ""} onClick={() => switchScope("document")} disabled={asking || !documentChatReady}>This document</button>
+                <button type="button" role="tab" aria-selected={chatScope === "workspace"} className={chatScope === "workspace" ? "active" : ""} onClick={() => switchScope("workspace")} disabled={asking || completedDocuments.length === 0}>All documents</button>
+              </div>
+            </div>
+            <div className="chat-controls">
+              <button className="ghost-button" type="button" onClick={exportChat} disabled={asking || messages.length === 0} title="Download this chat as Markdown">⤓ Export</button>
+              <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
+            </div>
+          </div>
+          <div className="chat-layout">
+          <aside className="chat-list" aria-label="Your chats">
+            <input className="chat-search" type="search" value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search chats…" aria-label="Search chats" maxLength={100} />
+            {sessions.length === 0 ? (
+              <p className="chat-list-empty">{chatQuery.trim() ? "No chats match." : "No chats yet. Your conversations appear here."}</p>
+            ) : (
+              <ul>
+                {sessions.map((s) => (
+                  <li key={s.session_id} className={s.session_id === sessionId ? "active" : ""}>
+                    {renamingChat === s.session_id ? (
+                      <input className="chat-rename" autoFocus value={chatTitleDraft} maxLength={200} aria-label="Chat name"
+                        onChange={(event) => setChatTitleDraft(event.target.value)}
+                        onBlur={() => void saveChatTitle(s.session_id)}
+                        onKeyDown={(event) => { if (event.key === "Enter") void saveChatTitle(s.session_id); if (event.key === "Escape") setRenamingChat(null); }} />
+                    ) : (
+                      <button type="button" className="chat-open" onClick={() => selectSession(s.session_id)} disabled={asking} title={s.title}>
+                        <span className="chat-title">{s.title}</span>
+                        <span className="chat-meta">{new Date(s.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{s.message_count ? ` · ${s.message_count} msgs` : ""}</span>
+                      </button>
+                    )}
+                    <span className="chat-actions">
+                      <button type="button" onClick={() => startRenameChat(s)} disabled={asking} aria-label={`Rename chat ${s.title}`} title="Rename">✎</button>
+                      <button type="button" onClick={() => void deleteChat(s)} disabled={asking} aria-label={`Delete chat ${s.title}`} title="Delete">×</button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+          <div className="chat-main">
+          {chatScope === "workspace" && (
+            <div className="scope-docs">
+              <span className="step">{sessionId ? "THIS CHAT SEARCHES" : "SEARCHING"} · {(workspaceIds ?? completedDocuments.map((d) => d.document_id)).length} OF {completedDocuments.length} DOCUMENTS</span>
+              <div className="entity-chips">
+                {completedDocuments.map((d) => {
+                  const included = workspaceIds === null || workspaceIds.includes(d.document_id);
+                  return (
+                    <button type="button" key={d.document_id} className={`doc-chip ${included ? "on" : ""}`} onClick={() => toggleWorkspaceDocument(d.document_id)} disabled={asking || !!sessionId} aria-pressed={included} title={sessionId ? "Start a new chat to change which documents are searched" : undefined}>
+                      {included ? "✓ " : ""}{d.filename}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <div className="thread" aria-live="polite">
+            {messages.length === 0 && <p className="thread-empty">{chatScope === "general" ? "Ask anything: explanations, writing, ideas, code. The model runs on this computer and remembers the conversation. It can't see your documents here; use This document or All documents for that." : chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
+            {messages.map((m) => m.role === "user" ? (
+              <div className="bubble user" key={m.id}>{m.content}</div>
+            ) : (
+              <div className="bubble assistant" key={m.id}>
+                {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
+                  <div className="trace">{m.web ? "🌐 Not in your documents, so this answer comes from web search" : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
+                )}
+                {m.reasoning ? (
+                  <details className="reasoning" open={m.pending && !m.content}>
+                    <summary>{m.pending && !m.content ? "Thinking…" : "Reasoning"}</summary>
+                    <p>{m.reasoning.trim()}</p>
+                  </details>
+                ) : null}
+                {m.content ? <div className="answer-text">{m.pending ? <p>{m.content}<span className="caret" /></p> : <Markdown text={m.content} />}</div>
+                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages…</span></div> : null}
+                {m.error && <p className="ask-error" role="alert">{m.error}</p>}
+                {!m.pending && m.content && (
+                  <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
+                )}
+                {voiceEnabled && !m.pending && m.content && (
+                  <button className={`speak-button ${speakingId === m.id ? "active" : ""}`} type="button" onClick={() => void speak(m.id, m.content)} aria-label={speakingId === m.id ? "Stop reading aloud" : "Read answer aloud"}>
+                    {speakingId === m.id ? "■ Stop" : "🔊 Listen"}
+                  </button>
+                )}
+                {!!m.sources?.length && (
+                  <div className="source-badges">
+                    {m.sources.map((s, i) => s.kind === "web" && s.url ? (
+                      <a className="source-badge web" key={`web-${i}`} href={s.url} target="_blank" rel="noreferrer noopener" title={`${s.excerpt}\n\n${s.url}`}>
+                        <span className="badge-page">🌐 {s.web_index}</span><span className="badge-file">{s.title}</span>
+                      </a>
+                    ) : (
+                      <a className="source-badge" key={`${s.document_id}-${s.page}-${i}`} href={`${API}/documents/${s.document_id}/file#page=${s.page}`} target="_blank" rel="noreferrer" title={`${s.excerpt}${s.excerpt.length >= 240 ? "…" : ""}\n\nMatched by: ${s.matched_by.join(" + ")}`}>
+                        <span className="badge-page">p.{s.page}</span><span className="badge-file">{s.filename}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div ref={threadEndRef} />
+          </div>
+          <form className="question-form" onSubmit={askQuestion}>
+            <label className="question-label" htmlFor="document-question">{messages.length ? "Ask a follow-up" : "What would you like to know?"}</label>
+            <div className="question-row">
+              <input id="document-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? "Ask me anything…" : "e.g. What is the total amount due?"} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
+              {voiceEnabled && (
+                <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
+                  {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
+                </button>
+              )}
+              {asking
+                ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()}>Stop<span aria-hidden="true">■</span></button>
+                : <button className="ask-button" type="submit" disabled={!question.trim()}>Send<span aria-hidden="true">↗</span></button>}
+            </div>
+          </form>
+          {webAvailable && chatScope !== "general" && (
+            <label className="web-toggle" title="If your documents don't answer, search the web. This sends the question to public search engines.">
+              <input type="checkbox" checked={allowWeb} onChange={(event) => setAllowWeb(event.target.checked)} disabled={asking} />
+              🌐 Allow web search when the documents don't have the answer <span>(sends the question to search engines)</span>
+            </label>
+          )}
+          {recording && <p className="voice-hint"><span className="rec-dot" /> Listening… click ■ to stop and send.</p>}
+          {transcribing && <p className="voice-hint">Transcribing your question locally…</p>}
+          {voiceError && <p className="ask-error" role="alert">{voiceError}</p>}
+          {askError && <p className="ask-error" role="alert">{askError}</p>}
+          </div>
+          </div>
+        </section>
+      )}
       <section className="workspace" aria-label="PDF summarization">
         <div className="panel upload-panel">
           <div className="panel-heading"><div><span className="step">STEP 01</span><h2>Add a document</h2></div><span className="file-kind">PDF · MAX 20 MB</span></div>
@@ -956,138 +1100,6 @@ export default function Home() {
               </div>
             </div>
           )}
-        </section>
-      )}
-      {showChat && (
-        <section className="panel ask-panel" aria-label={chatScope === "workspace" ? "Ask across documents" : "Ask this document"}>
-          <div className="panel-heading">
-            <div>
-              <span className="step">STEP 03 · DEEP READER</span>
-              <h2>{chatScope === "workspace" ? "Ask across your documents" : "Chat with this document"}</h2>
-              <div className="scope-toggle" role="tablist" aria-label="What to search">
-                <button type="button" role="tab" aria-selected={chatScope === "document"} className={chatScope === "document" ? "active" : ""} onClick={() => switchScope("document")} disabled={asking || !documentChatReady}>This document</button>
-                <button type="button" role="tab" aria-selected={chatScope === "workspace"} className={chatScope === "workspace" ? "active" : ""} onClick={() => switchScope("workspace")} disabled={asking}>All documents</button>
-              </div>
-            </div>
-            <div className="chat-controls">
-              <button className="ghost-button" type="button" onClick={exportChat} disabled={asking || messages.length === 0} title="Download this chat as Markdown">⤓ Export</button>
-              <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
-            </div>
-          </div>
-          <div className="chat-layout">
-          <aside className="chat-list" aria-label="Your chats">
-            <input className="chat-search" type="search" value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search chats…" aria-label="Search chats" maxLength={100} />
-            {sessions.length === 0 ? (
-              <p className="chat-list-empty">{chatQuery.trim() ? "No chats match." : "No chats yet. Your conversations appear here."}</p>
-            ) : (
-              <ul>
-                {sessions.map((s) => (
-                  <li key={s.session_id} className={s.session_id === sessionId ? "active" : ""}>
-                    {renamingChat === s.session_id ? (
-                      <input className="chat-rename" autoFocus value={chatTitleDraft} maxLength={200} aria-label="Chat name"
-                        onChange={(event) => setChatTitleDraft(event.target.value)}
-                        onBlur={() => void saveChatTitle(s.session_id)}
-                        onKeyDown={(event) => { if (event.key === "Enter") void saveChatTitle(s.session_id); if (event.key === "Escape") setRenamingChat(null); }} />
-                    ) : (
-                      <button type="button" className="chat-open" onClick={() => selectSession(s.session_id)} disabled={asking} title={s.title}>
-                        <span className="chat-title">{s.title}</span>
-                        <span className="chat-meta">{new Date(s.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{s.message_count ? ` · ${s.message_count} msgs` : ""}</span>
-                      </button>
-                    )}
-                    <span className="chat-actions">
-                      <button type="button" onClick={() => startRenameChat(s)} disabled={asking} aria-label={`Rename chat ${s.title}`} title="Rename">✎</button>
-                      <button type="button" onClick={() => void deleteChat(s)} disabled={asking} aria-label={`Delete chat ${s.title}`} title="Delete">×</button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </aside>
-          <div className="chat-main">
-          {chatScope === "workspace" && (
-            <div className="scope-docs">
-              <span className="step">{sessionId ? "THIS CHAT SEARCHES" : "SEARCHING"} · {(workspaceIds ?? completedDocuments.map((d) => d.document_id)).length} OF {completedDocuments.length} DOCUMENTS</span>
-              <div className="entity-chips">
-                {completedDocuments.map((d) => {
-                  const included = workspaceIds === null || workspaceIds.includes(d.document_id);
-                  return (
-                    <button type="button" key={d.document_id} className={`doc-chip ${included ? "on" : ""}`} onClick={() => toggleWorkspaceDocument(d.document_id)} disabled={asking || !!sessionId} aria-pressed={included} title={sessionId ? "Start a new chat to change which documents are searched" : undefined}>
-                      {included ? "✓ " : ""}{d.filename}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-          <div className="thread" aria-live="polite">
-            {messages.length === 0 && <p className="thread-empty">{chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
-            {messages.map((m) => m.role === "user" ? (
-              <div className="bubble user" key={m.id}>{m.content}</div>
-            ) : (
-              <div className="bubble assistant" key={m.id}>
-                {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
-                  <div className="trace">{m.web ? "🌐 Not in your documents, so this answer comes from web search" : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
-                )}
-                {m.reasoning ? (
-                  <details className="reasoning" open={m.pending && !m.content}>
-                    <summary>{m.pending && !m.content ? "Thinking…" : "Reasoning"}</summary>
-                    <p>{m.reasoning.trim()}</p>
-                  </details>
-                ) : null}
-                {m.content ? <div className="answer-text">{m.pending ? <p>{m.content}<span className="caret" /></p> : <Markdown text={m.content} />}</div>
-                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages…</span></div> : null}
-                {m.error && <p className="ask-error" role="alert">{m.error}</p>}
-                {!m.pending && m.content && (
-                  <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
-                )}
-                {voiceEnabled && !m.pending && m.content && (
-                  <button className={`speak-button ${speakingId === m.id ? "active" : ""}`} type="button" onClick={() => void speak(m.id, m.content)} aria-label={speakingId === m.id ? "Stop reading aloud" : "Read answer aloud"}>
-                    {speakingId === m.id ? "■ Stop" : "🔊 Listen"}
-                  </button>
-                )}
-                {!!m.sources?.length && (
-                  <div className="source-badges">
-                    {m.sources.map((s, i) => s.kind === "web" && s.url ? (
-                      <a className="source-badge web" key={`web-${i}`} href={s.url} target="_blank" rel="noreferrer noopener" title={`${s.excerpt}\n\n${s.url}`}>
-                        <span className="badge-page">🌐 {s.web_index}</span><span className="badge-file">{s.title}</span>
-                      </a>
-                    ) : (
-                      <a className="source-badge" key={`${s.document_id}-${s.page}-${i}`} href={`${API}/documents/${s.document_id}/file#page=${s.page}`} target="_blank" rel="noreferrer" title={`${s.excerpt}${s.excerpt.length >= 240 ? "…" : ""}\n\nMatched by: ${s.matched_by.join(" + ")}`}>
-                        <span className="badge-page">p.{s.page}</span><span className="badge-file">{s.filename}</span>
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-            <div ref={threadEndRef} />
-          </div>
-          <form className="question-form" onSubmit={askQuestion}>
-            <label className="question-label" htmlFor="document-question">{messages.length ? "Ask a follow-up" : "What would you like to know?"}</label>
-            <div className="question-row">
-              <input id="document-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. What is the total amount due?" maxLength={1000} autoComplete="off" />
-              {voiceEnabled && (
-                <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
-                  {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
-                </button>
-              )}
-              {asking
-                ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()}>Stop<span aria-hidden="true">■</span></button>
-                : <button className="ask-button" type="submit" disabled={!question.trim()}>Send<span aria-hidden="true">↗</span></button>}
-            </div>
-          </form>
-          {webAvailable && (
-            <label className="web-toggle" title="If your documents don't answer, search the web. This sends the question to public search engines.">
-              <input type="checkbox" checked={allowWeb} onChange={(event) => setAllowWeb(event.target.checked)} disabled={asking} />
-              🌐 Allow web search when the documents don't have the answer <span>(sends the question to search engines)</span>
-            </label>
-          )}
-          {recording && <p className="voice-hint"><span className="rec-dot" /> Listening… click ■ to stop and send.</p>}
-          {transcribing && <p className="voice-hint">Transcribing your question locally…</p>}
-          {voiceError && <p className="ask-error" role="alert">{voiceError}</p>}
-          {askError && <p className="ask-error" role="alert">{askError}</p>}
-          </div>
-          </div>
         </section>
       )}
       <section className="panel data-panel" aria-label="Spreadsheet analysis">

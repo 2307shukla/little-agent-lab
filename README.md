@@ -7,6 +7,7 @@ An open-source playground for local AI document workflows.
 Little Agent Lab is a private, local AI assistant for your documents and spreadsheets.
 
 - **Upload PDFs** and get a summary and insights (key facts, people, amounts, a timeline). Text, scans (OCR) and charts (a vision model) are all read.
+- **Just chat** with a local AI model, no document needed.
 - **Chat with one PDF or across all of them.** Answers stream in word by word, remember the conversation, and cite the file and page.
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
@@ -95,6 +96,10 @@ Measured on this project's evaluation set (14 questions, Snapdragon X, 16 GB RAM
 | `llama3.1:8b` (default) | 14/14 | 14/14 | ~4-5 s | ~11 s |
 
 `llama3.1:8b` is the default: it reads documents more carefully (for example, it identifies an invoice's issuer from an unlabeled header) and supports tool calling, which `llama3:8b` does not. 70B models need roughly 40 GB of RAM. To switch, change `OLLAMA_MODEL` in `docker-compose.yml`, run `ollama pull <model>`, then `docker compose up -d api worker`.
+
+## Just chat (no documents)
+
+The chat panel at the top of the page opens on **Just chat**: ask the local model anything (explanations, writing, ideas, code) without uploading or choosing a document, like a regular chat assistant. It remembers the conversation (the last 12 messages), answers in Markdown, and accepts questions up to 4,000 characters, so you can paste code. It runs on the same model as the document chat (`OLLAMA_MODEL`) and, in this mode, can't see your documents or the internet: switch to **This document** or **All documents** for answers that cite your files. These chats are saved and listed separately. API: `POST /chat` and `POST /chat/stream` with `{"question": ..., "session_id": ...}`, and `GET /chat/sessions?q=`. Settings: `GENERAL_HISTORY_MESSAGES`, `GENERAL_HISTORY_CHARS`, `GENERAL_TEMPERATURE` (default 0.5).
 
 ## Managing chats
 

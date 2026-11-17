@@ -23,7 +23,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import datasets, figures, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
+from . import datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -776,7 +776,7 @@ def resolve_workspace_request(request: WorkspaceAskRequest, db: Session) -> Scop
     """A continued workspace chat keeps the documents it started with."""
     if request.session_id:
         session = db.get(models.ChatSession, request.session_id)
-        if session is None or session.document_id is not None:
+        if session is None or session.document_id is not None or session.mode == "general":
             raise HTTPException(status_code=404, detail="Workspace chat not found")
         return workspace_scope(json.loads(session.document_ids) if session.document_ids else None, db)
     return workspace_scope(request.document_ids, db)
@@ -873,7 +873,13 @@ def list_sessions(document_id: int, q: str | None = None, db: Session = Depends(
 
 @app.get("/workspace/sessions")
 def list_workspace_sessions(q: str | None = None, db: Session = Depends(get_db)):
-    return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.document_id.is_(None)), q, db)
+    return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.document_id.is_(None),
+                                                               models.ChatSession.mode != "general"), q, db)
+
+
+@app.get("/chat/sessions")
+def list_general_sessions(q: str | None = None, db: Session = Depends(get_db)):
+    return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.mode == "general"), q, db)
 
 
 class SessionRenameRequest(BaseModel):
@@ -1189,6 +1195,118 @@ def stream_ask(scope: Scope, request: AskRequest, db: Session) -> StreamingRespo
                 try:
                     save_message(db, prepared.session, "assistant", answer_text + " [interrupted]",
                                  reasoning_text, prepared.sources)
+                except Exception:
+                    db.rollback()
+            db.close()
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# --- General chat (no documents) ---------------------------------------------------
+
+class GeneralChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=general.GENERAL_MAX_QUESTION)
+    session_id: str | None = Field(default=None, max_length=36)
+
+
+def prepare_general(request: GeneralChatRequest, http_request: Request, db: Session) -> PreparedAnswer:
+    """Rate limit, open or continue the chat, store the question, build the prompt.
+    No prompt-injection check here: there are no documents, tools or hidden data to protect,
+    and the check would block ordinary questions about prompts or XML."""
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Question cannot be blank")
+    client_id = http_request.client.host if http_request.client else "unknown"
+    wait = safety.check_rate_limit(client_id)
+    if wait is not None:
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
+                            detail=f"Too many questions. Please wait {wait} seconds and try again.")
+    if request.session_id:
+        session = db.get(models.ChatSession, request.session_id)
+        if session is None or session.mode != "general":
+            raise HTTPException(status_code=404, detail="Chat not found")
+    else:
+        session = models.ChatSession(document_id=None, mode="general", title=question[:80])
+        db.add(session)
+        db.commit()
+    rows = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id)
+            .order_by(models.ChatMessage.id.desc()).limit(general.GENERAL_HISTORY_MESSAGES).all())
+    history = [(row.role, row.content) for row in reversed(rows)]
+    save_message(db, session, "user", question)
+    return PreparedAnswer(session, Plan(search_query=question), [], general.build_messages(question, history))
+
+
+def general_tokens(prepared: PreparedAnswer, stats: dict):
+    stats["started_ns"] = time.time_ns()
+    yield from stream_chat_tokens(prepared.messages, stats, temperature=general.GENERAL_TEMPERATURE)
+
+
+@app.post("/chat")
+def general_chat(request: GeneralChatRequest, http_request: Request, db: Session = Depends(get_db)):
+    """Ask the local model anything, without documents. Follow-ups use session_id."""
+    root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
+    prepared, stats = None, {}
+    try:
+        prepared = prepare_general(request, http_request, db)
+        answer = "".join(general_tokens(prepared, stats)).strip()
+        trace_answer(root, prepared, answer, None, stats)
+        if not answer:
+            raise AssistantError("Ollama returned an empty answer.")
+        save_message(db, prepared.session, "assistant", answer)
+        tracing.finish(root, output=answer)
+    except HTTPException as exc:
+        tracing.finish(root, error=str(exc.detail))
+        raise
+    except (AssistantError, requests.RequestException) as exc:
+        tracing.finish(root, error=exc)
+        raise dependency_error(exc) from exc
+    return {"session_id": prepared.session.id, "question": request.question.strip(), "answer": answer}
+
+
+@app.post("/chat/stream")
+def general_chat_stream(request: GeneralChatRequest, http_request: Request):
+    """Server-Sent Events like the document chat: meta, token deltas, then done (or error)."""
+    db = SessionLocal()
+    try:
+        prepared = prepare_general(request, http_request, db)
+    except HTTPException:
+        db.close()
+        raise
+
+    def events():
+        parts: list[str] = []
+        stats: dict = {}
+        finished = False
+        error: BaseException | None = None
+        root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
+        try:
+            yield sse("meta", {"session_id": prepared.session.id, "sources": [], "mode": "general"})
+            for token in general_tokens(prepared, stats):
+                parts.append(token)
+                yield sse("token", {"text": token})
+            answer = "".join(parts).strip()
+            if not answer:
+                raise AssistantError("Ollama returned an empty answer.")
+            message = save_message(db, prepared.session, "assistant", answer)
+            finished = True
+            yield sse("done", {"message_id": message.id, "session_id": prepared.session.id})
+        except (AssistantError, requests.RequestException) as exc:
+            error = exc
+            yield sse("error", {"detail": dependency_error(exc).detail, "status": 503})
+        except Exception as exc:
+            error = exc
+            print(f"General chat failed: {type(exc).__name__}: {exc}")
+            yield sse("error", {"detail": "Could not answer this question", "status": 500})
+        finally:
+            answer = "".join(parts).strip()
+            if answer or stats:
+                trace_answer(root, prepared, answer, None, stats, error=None if finished else error)
+            tracing.finish(root, output=answer or None,
+                           error=None if finished else (error or "client disconnected before the answer finished"))
+            if not finished and answer:
+                try:
+                    save_message(db, prepared.session, "assistant", answer + " [interrupted]")
                 except Exception:
                     db.rollback()
             db.close()

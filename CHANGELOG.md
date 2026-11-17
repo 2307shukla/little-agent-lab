@@ -3,6 +3,15 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [Unreleased]
+
+### Added
+- **Just chat**: talk to the local model directly, without uploading or choosing a document. It is the default tab, keeps the conversation, accepts long questions (code) and has its own searchable chat list.
+- The chat panel is now at the top of the page; on phones the conversation comes first and past chats are listed below it.
+
+### Fixed
+- Phone gateway: the certificate is served when the phone opens the PC's IP address (browsers send no server name then).
+
 ## [1.0.0] - 2026-11-17
 
 The first release: a private, local AI assistant for documents and spreadsheets.

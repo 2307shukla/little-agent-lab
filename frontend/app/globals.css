@@ -131,3 +131,8 @@
 .chat-list-empty{font-size:11px;color:var(--text-3,#849189);margin:6px 4px;line-height:1.5}
 @media(max-width:860px){.chat-layout{grid-template-columns:1fr}.chat-list{max-height:220px}.chat-actions{opacity:1}}
 @media(hover:none){.chat-actions{opacity:1}}
+
+/* Phones: the conversation first, past chats below it; tabs and buttons wrap. */
+@media(max-width:860px){.chat-list{order:2}.chat-main{order:1}}
+@media(max-width:760px){.ask-panel .panel-heading{flex-wrap:wrap;gap:10px}.scope-toggle{flex-wrap:wrap}.thread{max-height:60vh}.intro{padding-top:18px;padding-bottom:14px}}
+@media(max-width:760px){.ask-panel .chat-controls{flex-direction:row;flex-wrap:wrap}}

@@ -195,10 +195,10 @@ def build_answer_messages(question: str, history: list[tuple[str, str]], context
             {"role": "user", "content": user}]
 
 
-def stream_chat_tokens(messages: list[dict], stats: dict | None = None) -> Iterator[str]:
+def stream_chat_tokens(messages: list[dict], stats: dict | None = None, temperature: float = 0.2) -> Iterator[str]:
     """Yield answer text as Ollama produces it. If `stats` is given, it receives Ollama's
     final counters (prompt_eval_count, eval_count, total_duration, ...)."""
-    response = ollama_chat(messages, model=OLLAMA_MODEL, stream=True, options={"temperature": 0.2})
+    response = ollama_chat(messages, model=OLLAMA_MODEL, stream=True, options={"temperature": temperature})
     try:
         for line in response.iter_lines():
             if not line:

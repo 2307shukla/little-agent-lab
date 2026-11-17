@@ -7,6 +7,8 @@ from sqlalchemy import create_engine, inspect, text
 from app import migrations, models  # noqa: F401
 from app.database import Base
 
+HEAD = "0002"
+
 
 def fresh_engine(tmp_path, name):
     return create_engine(f"sqlite:///{(tmp_path / name).as_posix()}")
@@ -23,7 +25,7 @@ def test_migrations_match_the_models(tmp_path):
 def test_new_database_is_created_and_versioned(tmp_path):
     engine = fresh_engine(tmp_path, "new.db")
     message = migrations.migrate(engine)
-    assert "0001" in message and "adopted" not in message
+    assert HEAD in message and "adopted" not in message
     assert {"documents", "datasets", "chat_sessions", "alembic_version"} <= set(inspect(engine).get_table_names())
 
 
@@ -31,12 +33,16 @@ def test_existing_database_is_adopted_without_losing_data(tmp_path):
     engine = fresh_engine(tmp_path, "old.db")
     Base.metadata.create_all(engine)  # how databases were created before migrations
     with engine.begin() as connection:
+        # Columns added by later migrations did not exist back then.
+        connection.execute(text("ALTER TABLE chat_sessions DROP COLUMN mode"))
         connection.execute(text("INSERT INTO documents (id, filename, object_key, status, created_at) "
                                 "VALUES (1, 'kept.pdf', 'k.pdf', 'completed', '2026-01-01')"))
     message = migrations.migrate(engine)
     assert "adopted" in message
     with engine.connect() as connection:
         assert connection.execute(text("SELECT filename FROM documents")).scalar() == "kept.pdf"
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
+        # Later migrations ran after adoption: existing chats are document chats.
+        assert "mode" in {c["name"] for c in inspect(connection).get_columns("chat_sessions")}
     # Running again (next startup) is a no-op.
     assert "adopted" not in migrations.migrate(engine)
