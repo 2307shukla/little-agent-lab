@@ -6,6 +6,9 @@
 	admin off
 	skip_install_trust
 	auto_https disable_redirects
+	# Browsers send no server name (SNI) when opening an IP address like https://192.168.0.7,
+	# so tell Caddy which certificate to use then.
+	default_sni {$LAN_HOST:localhost}
 }
 
 {$LAN_HOST:localhost}:8443 {
