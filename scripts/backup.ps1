@@ -20,8 +20,10 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 & (Join-Path $PSScriptRoot "ensure-env.ps1")   # creates .env and a backup passphrase if needed
 
 function Invoke-Tool([string[]]$ToolArgs) {
-    docker compose --profile tools run --rm --build backup @ToolArgs
-    return $LASTEXITCODE
+    # Send the tool's output to the console, not into the return value: in PowerShell a
+    # function returns everything it outputs, which would make $code an array.
+    docker compose --profile tools run --rm --build backup @ToolArgs | Out-Host
+    return [int]$LASTEXITCODE
 }
 
 if ($List) { exit (Invoke-Tool @("list")) }
