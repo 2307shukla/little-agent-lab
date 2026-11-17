@@ -7,7 +7,9 @@ The version is shown in the app's footer and returned by `GET /health` and `GET 
 
 ### Added
 - **Just chat**: talk to the local model directly, without uploading or choosing a document. It is the default tab, keeps the conversation, accepts long questions (code) and has its own searchable chat list.
-- The chat panel is now at the top of the page; on phones the conversation comes first and past chats are listed below it.
+- Chat is the home screen, laid out like a messaging app: bubbles, a typing indicator, answers streaming word by word and the message box pinned to the bottom. Uploads, insights and spreadsheets moved to a **Documents & data** tab.
+- **📎 Attach** in the message box: PDFs are uploaded and read, then the chat switches to them; spreadsheets are added for analysis.
+- Phones: past chats behind a ☰ button, a compact top bar and no zoom-in when typing.
 
 ### Fixed
 - Phone gateway: the certificate is served when the phone opens the PC's IP address (browsers send no server name then).

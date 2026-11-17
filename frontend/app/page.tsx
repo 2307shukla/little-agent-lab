@@ -120,6 +120,11 @@ export default function Home() {
   const activeDocumentRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
+  // Chat is the home screen; documents, insights and spreadsheets are on the second tab.
+  const [view, setView] = useState<"chat" | "library">("chat");
+  const [chatListOpen, setChatListOpen] = useState(false);  // phones: past chats behind ☰
+  const attachRef = useRef<HTMLInputElement>(null);
+  const [attachments, setAttachments] = useState<{ id: string; name: string; state: "working" | "done" | "error"; note: string }[]>([]);
 
   const [insights, setInsights] = useState<Insights | null>(null);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
@@ -609,6 +614,53 @@ export default function Home() {
     }
   }
 
+  /** 📎 in the chat: PDFs are uploaded and read, then the chat switches to them; spreadsheets
+   * are added for analysis. Progress shows as chips above the question box. */
+  async function attachFiles(event: ChangeEvent<HTMLInputElement>) {
+    const list = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    const pdfIds: number[] = [];
+    for (const f of list) {
+      const id = nextId();
+      const set = (patch: Partial<{ state: "working" | "done" | "error"; note: string }>) =>
+        setAttachments((all) => all.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+      setAttachments((all) => [...all, { id, name: f.name, state: "working", note: "Uploading…" }]);
+      if (isSheet(f)) {
+        const failure = await uploadDatasetFile(f);
+        set(failure ? { state: "error", note: failure } : { state: "done", note: "Added. Ask about it under Documents & data → Spreadsheets." });
+        continue;
+      }
+      if (!isPdf(f)) { set({ state: "error", note: "Only PDF, CSV and Excel files can be attached." }); continue; }
+      try {
+        const body = new FormData();
+        body.append("file", f);
+        const upload = await fetch(`${API}/upload/`, { method: "POST", body });
+        const uploaded = await upload.json();
+        if (!upload.ok) throw new Error(uploaded.detail ?? "Upload failed.");
+        const queued = await fetch(`${API}/process/${uploaded.document_id}`, { method: "POST" });
+        if (!queued.ok) throw new Error((await queued.json()).detail ?? "Could not start reading the document.");
+        set({ note: "Reading the document… (usually a minute or two)" });
+        void refreshDocuments();
+        let ready = false;
+        for (let attempt = 0; attempt < 300 && !ready; attempt++) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+          const status = await (await fetch(`${API}/documents/${uploaded.document_id}`)).json();
+          if (status.status === "failed") throw new Error(status.error ?? "Could not read this document.");
+          ready = status.status === "completed";
+        }
+        if (!ready) throw new Error("Still reading. It will appear under Documents & data when done.");
+        pdfIds.push(uploaded.document_id);
+        set({ state: "done", note: "Ready. Ask about it below." });
+      } catch (cause) {
+        set({ state: "error", note: cause instanceof Error ? cause.message : "Upload failed." });
+      }
+    }
+    await refreshDocuments();
+    if (pdfIds.length === 1) await openDocument(pdfIds[0]);
+    else if (pdfIds.length > 1) switchScope("workspace");
+    window.setTimeout(() => setAttachments((all) => all.filter((a) => a.state !== "done")), 8000);
+  }
+
   async function askQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await sendQuestion(question, false);
@@ -761,6 +813,7 @@ export default function Home() {
   }
 
   function selectSession(id: string) {
+    setChatListOpen(false);
     if (!id) { newChat(); return; }
     if (chatScope === "workspace") setWorkspaceIds(sessions.find((row) => row.session_id === id)?.document_ids ?? null);
     void loadSession(id);
@@ -845,9 +898,13 @@ export default function Home() {
   const documentChatReady = result?.status === "completed" && !!selectedId;
   const showChat = chatScope === "general" || (chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady);
   return (
-    <main className="shell">
+    <main className={`shell view-${view}`}>
       <header className="topbar">
-        <a className="brand" href="#" aria-label="Little Agent Lab home"><span className="brand-mark">L</span><span>little agent lab</span></a>
+        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setView("chat"); }} aria-label="Little Agent Lab home"><span className="brand-mark">L</span><span>little agent lab</span></a>
+        <nav className="view-tabs" aria-label="Sections">
+          <button type="button" className={view === "chat" ? "active" : ""} aria-current={view === "chat" ? "page" : undefined} onClick={() => setView("chat")}>💬 <span>Chat</span></button>
+          <button type="button" className={view === "library" ? "active" : ""} aria-current={view === "library" ? "page" : undefined} onClick={() => setView("library")}>📄 <span>Documents &amp; data</span></button>
+        </nav>
         <div className="topbar-actions">
         <button type="button" className="theme-button" onClick={() => setTheme((t) => (t === "system" ? "dark" : t === "dark" ? "light" : "system"))} title={`Theme: ${theme} (click to change)`} aria-label={`Colour theme: ${theme}`}>
           {theme === "dark" ? "☾" : theme === "light" ? "☀" : "◐"}
@@ -867,15 +924,18 @@ export default function Home() {
         </div>
         </div>
       </header>
+      {view === "library" && (
       <section className="intro">
         <div className="eyebrow"><span>01</span> DOCUMENT EXPERIMENT</div>
         <h1>Give a document<br /><em>a little intelligence.</em></h1>
-        <p className="lead">Chat with a private AI that runs on this computer, or upload a PDF to get a summary and answers that cite the pages.</p>
+        <p className="lead">Upload PDFs for a summary and insights, and spreadsheets for analysis. Then chat about them in 💬 Chat.</p>
       </section>
-      {showChat && (
-        <section className="panel ask-panel" id="chat" aria-label={chatScope === "general" ? "Chat" : chatScope === "workspace" ? "Ask across documents" : "Ask this document"}>
+      )}
+      {view === "chat" && (
+        <section className="panel ask-panel chat-home" id="chat" aria-label={chatScope === "general" ? "Chat" : chatScope === "workspace" ? "Ask across documents" : "Ask this document"}>
           <div className="panel-heading">
             <div>
+              <button type="button" className="chat-list-toggle" onClick={() => setChatListOpen((open) => !open)} aria-expanded={chatListOpen} aria-label="Show past chats">☰ Chats</button>
               <span className="step">{chatScope === "general" ? "ASK ANYTHING · RUNS ON THIS COMPUTER" : "DEEP READER · ANSWERS CITE THE PAGES"}</span>
               <h2>{chatScope === "general" ? "Chat with the assistant" : chatScope === "workspace" ? "Ask across your documents" : `Chat with ${result?.filename ?? "this document"}`}</h2>
               <div className="scope-toggle" role="tablist" aria-label="What to search">
@@ -886,10 +946,10 @@ export default function Home() {
             </div>
             <div className="chat-controls">
               <button className="ghost-button" type="button" onClick={exportChat} disabled={asking || messages.length === 0} title="Download this chat as Markdown">⤓ Export</button>
-              <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
+              <button className="ghost-button" type="button" onClick={() => { newChat(); setChatListOpen(false); }} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
             </div>
           </div>
-          <div className="chat-layout">
+          <div className={`chat-layout ${chatListOpen ? "list-open" : ""}`}>
           <aside className="chat-list" aria-label="Your chats">
             <input className="chat-search" type="search" value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search chats…" aria-label="Search chats" maxLength={100} />
             {sessions.length === 0 ? (
@@ -950,7 +1010,7 @@ export default function Home() {
                   </details>
                 ) : null}
                 {m.content ? <div className="answer-text">{m.pending ? <p>{m.content}<span className="caret" /></p> : <Markdown text={m.content} />}</div>
-                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages…</span></div> : null}
+                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="typing" aria-label="Thinking"><i /><i /><i /></span><span>{chatScope === "general" ? "Thinking…" : "Finding relevant pages…"}</span></div> : null}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
                 {!m.pending && m.content && (
                   <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
@@ -977,18 +1037,30 @@ export default function Home() {
             ))}
             <div ref={threadEndRef} />
           </div>
-          <form className="question-form" onSubmit={askQuestion}>
-            <label className="question-label" htmlFor="document-question">{messages.length ? "Ask a follow-up" : "What would you like to know?"}</label>
+          {attachments.length > 0 && (
+            <ul className="attach-chips" aria-live="polite">
+              {attachments.map((a) => (
+                <li key={a.id} className={a.state}>
+                  {a.state === "working" ? <span className="spinner small" /> : a.state === "done" ? "✓" : "!"}
+                  <strong>{a.name}</strong><span>{a.note}</span>
+                  {a.state !== "working" && <button type="button" onClick={() => setAttachments((all) => all.filter((x) => x.id !== a.id))} aria-label="Dismiss">×</button>}
+                </li>
+              ))}
+            </ul>
+          )}
+          <form className="question-form composer" onSubmit={askQuestion}>
             <div className="question-row">
-              <input id="document-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? "Ask me anything…" : "e.g. What is the total amount due?"} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
+              <input ref={attachRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm" onChange={(event) => void attachFiles(event)} aria-label="Attach PDF, CSV or Excel files" />
+              <button type="button" className="attach-button" onClick={() => attachRef.current?.click()} disabled={asking} title="Attach a PDF, CSV or Excel file" aria-label="Attach a file">📎</button>
+              <input id="document-question" aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? "Message the assistant…" : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
               {voiceEnabled && (
                 <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
                   {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
                 </button>
               )}
               {asking
-                ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()}>Stop<span aria-hidden="true">■</span></button>
-                : <button className="ask-button" type="submit" disabled={!question.trim()}>Send<span aria-hidden="true">↗</span></button>}
+                ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop the answer">■</button>
+                : <button className="ask-button" type="submit" disabled={!question.trim()} aria-label="Send">➤</button>}
             </div>
           </form>
           {webAvailable && chatScope !== "general" && (
@@ -1005,6 +1077,7 @@ export default function Home() {
           </div>
         </section>
       )}
+      {view === "library" && (<>
       <section className="workspace" aria-label="PDF summarization">
         <div className="panel upload-panel">
           <div className="panel-heading"><div><span className="step">STEP 01</span><h2>Add a document</h2></div><span className="file-kind">PDF · MAX 20 MB</span></div>
@@ -1037,7 +1110,7 @@ export default function Home() {
           <p className="privacy-note"><span>⌑</span> Local Ollama summaries and embeddings. No paid API is used.</p>
         </div>
         <div className="panel result-panel" aria-live="polite">
-          <div className="panel-heading"><div><span className="step">STEP 02</span><h2>Your document</h2></div>{result?.status === "completed" && <span className="status-pill">READY</span>}</div>
+          <div className="panel-heading"><div><span className="step">STEP 02</span><h2>Your document</h2></div>{result?.status === "completed" && <span className="doc-ready"><span className="status-pill">READY</span><button type="button" className="ghost-button" onClick={() => { if (chatScope !== "document") switchScope("document"); setView("chat"); }}>💬 Chat about it</button></span>}</div>
           {busy ? (
             <div className="progress-state"><span className="spinner" /><div><strong>{phase === "uploading" ? "Uploading your PDF" : "Preparing document search"}</strong><p>{phase === "uploading" ? "Saving the document to your local workspace." : "Extracting pages, creating embeddings, and generating a summary."}</p></div></div>
           ) : result?.status === "completed" ? (
@@ -1172,7 +1245,7 @@ export default function Home() {
             <input className="doc-search" type="search" value={docFilter} onChange={(event) => setDocFilter(event.target.value)} placeholder="Search documents…" aria-label="Search documents" />
           )}
           <div className="chat-controls">
-            {completedDocuments.length > 1 && <button className="ghost-button" type="button" onClick={() => { switchScope("workspace"); window.setTimeout(() => document.querySelector(".ask-panel")?.scrollIntoView({ behavior: "smooth" }), 50); }}>Ask across all ↗</button>}
+            {completedDocuments.length > 1 && <button className="ghost-button" type="button" onClick={() => { switchScope("workspace"); setView("chat"); }}>Ask across all ↗</button>}
             <span className="file-kind">{documents.length} SAVED</span>
           </div>
         </div>
@@ -1198,7 +1271,8 @@ export default function Home() {
           </div>
         )}
       </section>
-      <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>
+      </>)}
+      {view === "library" && <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>}
     </main>
   );
 }
