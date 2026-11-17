@@ -1,10 +1,12 @@
 """New Just chats get a short title from their first exchange."""
 
+import json
+
 import pytest
 
-from tests.test_api import client, fresh_db, main  # noqa: F401
+from tests.test_api import SessionLocal, client, fresh_db, main, models  # noqa: F401
 from tests.test_chat import FakeOllama, use_ollama
-from app import general
+from app import datasets, general
 
 
 @pytest.fixture
@@ -59,3 +61,17 @@ def test_title_failure_is_silent(client, monkeypatch, inline_titles):
     fake = use_ollama(monkeypatch, FakeOllama(["Answer"], planner_reply=""))
     client.post("/chat", json={"question": "Something to ask"})
     assert client.get("/chat/sessions").json()[0]["title"] == "Something to ask" and len(fake.calls) == 2
+
+
+def test_spreadsheet_chats_get_a_title_too(client, monkeypatch, inline_titles):
+    with SessionLocal() as db:
+        row = models.Dataset(filename="sales.csv", object_key="sales.csv", rows=3,
+                             schema_json=json.dumps({"columns": [{"name": "region"}]}))
+        db.add(row)
+        db.commit()
+        dataset_id = row.id
+    monkeypatch.setattr(datasets, "analyse_question", lambda ds, q, req, history=None: {
+        "answer": "North earned most.", "code": "result = 1", "result": {"kind": "value", "text": "North"}, "attempts": 1})
+    fake = use_ollama(monkeypatch, FakeOllama([], planner_reply="Revenue by Region"))
+    client.post("/chat", json={"question": "which region earned most", "dataset_id": dataset_id})
+    assert client.get("/chat/sessions").json()[0]["title"] == "Revenue by Region" and len(fake.calls) == 1

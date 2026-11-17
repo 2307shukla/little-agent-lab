@@ -23,7 +23,8 @@ import yaml from "highlight.js/lib/languages/yaml";
 /**
  * Minimal, safe Markdown for model answers. It builds React elements (never raw model HTML),
  * so model output cannot inject markup or scripts. Supports paragraphs, line breaks,
- * bullet and numbered lists, simple tables, **bold**, *italic*, `code`, fenced code blocks
+ * bullet and numbered lists, simple tables, quotes, dividers, **bold**, *italic*, ~~struck~~,
+ * `code`, http(s)/mailto links (nothing else is ever clickable), fenced code blocks
  * with syntax highlighting and a Copy button, and shows citations such as [Page 2],
  * [report.pdf, Page 3] or [Web 1] as small pills.
  *
@@ -56,6 +57,7 @@ function escapeHtml(text: string): string {
 
 export type RunOutput = { ok: boolean; stdout?: string; result?: string | null; error?: string | null };
 type RunCode = (code: string) => Promise<RunOutput>;
+type AskCode = (code: string, language: string) => void;
 
 const EXTENSIONS: Record<string, string> = {
   python: "py", javascript: "js", typescript: "ts", java: "java", kotlin: "kt", csharp: "cs", cpp: "cpp", c: "c",
@@ -72,7 +74,7 @@ function download(code: string, language: string) {
   URL.revokeObjectURL(url);
 }
 
-function CodeBlock({ code, lang, open, runCode }: { code: string; lang: string; open: boolean; runCode?: RunCode }) {
+function CodeBlock({ code, lang, open, runCode, askCode }: { code: string; lang: string; open: boolean; runCode?: RunCode; askCode?: AskCode }) {
   const [copied, setCopied] = useState(false);
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<RunOutput | null>(null);
@@ -116,6 +118,9 @@ function CodeBlock({ code, lang, open, runCode }: { code: string; lang: string; 
               {running ? "Running…" : "▶ Run"}
             </button>
           )}
+          {!open && askCode && (
+            <button type="button" onClick={() => askCode(code, language)} aria-label="Ask about this code" title="Put this code in the message box to ask about it">💬 Ask</button>
+          )}
           {!open && <button type="button" onClick={() => download(code, language)} aria-label="Download code" title="Save as a file">⤓</button>}
           <button type="button" onClick={() => void copy()} disabled={open} aria-label="Copy code">{copied ? "✓ Copied" : "⧉ Copy"}</button>
         </span>
@@ -131,7 +136,14 @@ function CodeBlock({ code, lang, open, runCode }: { code: string; lang: string; 
   );
 }
 
-const INLINE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\s\n][^*\n]*\*|_[^_\s\n][^_\n]*_|\[[^\]\n]*\b(?:Page|Web) \d+[^\]\n]*\])/g;
+// Order matters: a Markdown link is tried before the citation pill, which also starts with "[".
+const INLINE = /(\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^\s)]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]|~~[^~\n]+~~|\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\s\n][^*\n]*\*|_[^_\s\n][^_\n]*_|\[[^\]\n]*\b(?:Page|Web) \d+[^\]\n]*\])/g;
+const LINK = /^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)$/;
+
+/** Only web and mail links become clickable, so javascript: or data: URLs never do. */
+function SafeLink({ href, children }: { href: string; children: ReactNode }) {
+  return <a className="md-link" href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>;
+}
 
 function inline(text: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -142,7 +154,11 @@ function inline(text: string, keyPrefix: string): ReactNode[] {
     const start = match.index ?? 0;
     if (start > last) out.push(text.slice(last, start));
     const key = `${keyPrefix}-${index++}`;
-    if (token.startsWith("**")) out.push(<strong key={key}>{token.slice(2, -2)}</strong>);
+    const link = token.match(LINK);
+    if (link) out.push(<SafeLink key={key} href={link[2]}>{link[1]}</SafeLink>);
+    else if (/^https?:\/\//.test(token)) out.push(<SafeLink key={key} href={token}>{token}</SafeLink>);
+    else if (token.startsWith("~~")) out.push(<del key={key}>{token.slice(2, -2)}</del>);
+    else if (token.startsWith("**")) out.push(<strong key={key}>{token.slice(2, -2)}</strong>);
     else if (token.startsWith("`")) out.push(<code key={key} className="md-code">{token.slice(1, -1)}</code>);
     else if (token.startsWith("[")) out.push(<span key={key} className="md-cite">{token.slice(1, -1)}</span>);
     else out.push(<em key={key}>{token.slice(1, -1)}</em>);
@@ -159,12 +175,14 @@ function withBreaks(lines: string[], keyPrefix: string): ReactNode[] {
 const BULLET = /^\s*[-*•]\s+/;
 const NUMBERED = /^\s*\d+[.)]\s+/;
 const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const RULE = /^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$/;
+const QUOTE = /^\s*>\s?/;
 
 function cells(row: string): string[] {
   return row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
 }
 
-export default function Markdown({ text, runCode }: { text: string; runCode?: RunCode }) {
+export default function Markdown({ text, runCode, askCode }: { text: string; runCode?: RunCode; askCode?: AskCode }) {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -181,7 +199,7 @@ export default function Markdown({ text, runCode }: { text: string; runCode?: Ru
       while (i < lines.length && !lines[i].trim().startsWith(marker)) body.push(lines[i++]);
       const closed = i < lines.length;
       if (closed) i++;
-      blocks.push(<CodeBlock key={key++} code={body.join("\n")} lang={fence[2] ?? ""} open={!closed} runCode={runCode} />);
+      blocks.push(<CodeBlock key={key++} code={body.join("\n")} lang={fence[2] ?? ""} open={!closed} runCode={runCode} askCode={askCode} />);
       continue;
     }
     if (BULLET.test(line) || NUMBERED.test(line)) {
@@ -208,6 +226,17 @@ export default function Markdown({ text, runCode }: { text: string; runCode?: Ru
       );
       continue;
     }
+    if (RULE.test(line)) {
+      blocks.push(<hr key={key++} className="md-rule" />);
+      i++;
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      const quoted: string[] = [];
+      while (i < lines.length && QUOTE.test(lines[i])) quoted.push(lines[i++].replace(QUOTE, ""));
+      blocks.push(<blockquote key={key++} className="md-quote">{withBreaks(quoted, `q-${key}`)}</blockquote>);
+      continue;
+    }
     const heading = line.match(/^#{1,4}\s+(.*)$/);
     if (heading) {
       blocks.push(<p key={key++} className="md-heading">{inline(heading[1], `h-${key}`)}</p>);
@@ -216,7 +245,7 @@ export default function Markdown({ text, runCode }: { text: string; runCode?: Ru
     }
     const paragraph: string[] = [];
     while (i < lines.length && lines[i].trim() && !BULLET.test(lines[i]) && !NUMBERED.test(lines[i]) && !/^#{1,4}\s/.test(lines[i])
-      && !/^\s*(`{3,}|~{3,})/.test(lines[i])) {
+      && !/^\s*(`{3,}|~{3,})/.test(lines[i]) && !QUOTE.test(lines[i]) && !RULE.test(lines[i])) {
       paragraph.push(lines[i++]);
     }
     blocks.push(<p key={key++}>{withBreaks(paragraph, `p-${key}`)}</p>);

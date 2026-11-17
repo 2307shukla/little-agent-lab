@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.5.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.6.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -128,7 +128,9 @@ Type **/** at the start of the message box to list your saved prompts; keep typi
 
 ### Welcome screen and shortcuts
 
-A new chat opens on suggestions (explain, write and run code, improve writing, plan; or spreadsheet questions when one is pinned). Shortcuts: **Ctrl+Shift+O** new chat, **Ctrl+K** search chats, **/** jump to the message box, **Esc** stop an answer or close a dialog.
+A new chat opens on suggestions (explain, write and run code, improve writing, plan; or spreadsheet questions when one is pinned). The message box grows with what you type: **Enter** sends and **Shift+Enter** starts a new line (on a phone, Enter is a new line and ➤ sends), so pasted code keeps its lines. Other shortcuts: **Ctrl+Shift+O** new chat, **Ctrl+K** search chats, **/** jump to the message box, **Esc** stop an answer or close a dialog, **?** the full list.
+
+While you scroll back through a long chat, new text no longer pulls you down; **↓ Latest** takes you back. Each answer shows when it was written, and hovering a question shows its date and time. Answers can contain links (only `http`, `https` and `mailto` are clickable; they open in a new tab), quotes, dividers and ~~strikethrough~~. **💬 Ask** on a code block puts the code in the message box under "Explain this code:" for a follow-up.
 
 ### Spreadsheets in Just chat
 

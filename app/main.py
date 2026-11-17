@@ -1834,6 +1834,7 @@ def spreadsheet_answer(request: GeneralChatRequest, http_request: Request, db: S
                                 sources_json=json.dumps({"analysis": analysis}))
     db.add(answer)
     db.commit()
+    schedule_title(db, session, question, result["answer"])
     return {"session_id": session.id, "user_message_id": user_message.id, "message_id": answer.id,
             "answer": result["answer"], "analysis": analysis}
 
