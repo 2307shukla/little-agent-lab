@@ -196,7 +196,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -279,6 +279,74 @@ def get_document(document_id: int, db: Session = Depends(get_db)):
         "created_at": doc.created_at,
         "processed_at": doc.processed_at,
     }
+
+
+class RenameRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+
+
+def clean_display_name(name: str) -> str:
+    cleaned = " ".join(name.replace("\\", "/").split("/")[-1].split()).strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="The name cannot be blank")
+    return cleaned[:255]
+
+
+@app.patch("/documents/{document_id}")
+def rename_document(document_id: int, request: RenameRequest, db: Session = Depends(get_db)):
+    doc = db.get(models.Document, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    doc.filename = clean_display_name(request.filename)
+    db.commit()
+    return get_document(document_id, db)
+
+
+@app.delete("/documents/{document_id}", status_code=204)
+def delete_document(document_id: int, db: Session = Depends(get_db)):
+    """Remove a document and everything derived from it: vectors, chunks, insights, its own
+    chats, its id in workspace chats, cached answers and the stored PDF."""
+    doc = db.get(models.Document, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if doc.status == "processing":
+        started = doc.processing_started_at
+        if started is not None and started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        if started is None or datetime.now(timezone.utc) - started < timedelta(seconds=STALE_PROCESSING_SECONDS):
+            raise HTTPException(status_code=409, detail="This document is still processing. Delete it when it finishes.")
+    # Vectors first: if Qdrant is unreachable, stop before deleting anything else so no
+    # orphaned vectors keep turning up in search results.
+    try:
+        qdrant_request("POST", f"/collections/{QDRANT_COLLECTION}/points/delete?wait=true",
+                       json={"filter": {"must": [{"key": "document_id", "match": {"value": document_id}}]}})
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=503, detail="Could not reach Qdrant to remove this document's search index.") from exc
+
+    sessions = db.query(models.ChatSession).filter(models.ChatSession.document_id == document_id).all()
+    for workspace_session in db.query(models.ChatSession).filter(models.ChatSession.document_ids.isnot(None)).all():
+        ids = json.loads(workspace_session.document_ids)
+        if document_id in ids:
+            remaining = [i for i in ids if i != document_id]
+            if remaining:
+                workspace_session.document_ids = json.dumps(remaining)
+            else:
+                sessions.append(workspace_session)  # nothing left to search
+    session_ids = [s.id for s in sessions]
+    if session_ids:
+        db.query(models.ChatMessage).filter(models.ChatMessage.session_id.in_(session_ids)).delete(synchronize_session=False)
+        db.query(models.ChatSession).filter(models.ChatSession.id.in_(session_ids)).delete(synchronize_session=False)
+    db.query(models.DocumentChunk).filter(models.DocumentChunk.document_id == document_id).delete(synchronize_session=False)
+    db.query(models.DocumentInsight).filter(models.DocumentInsight.document_id == document_id).delete(synchronize_session=False)
+    object_key = doc.object_key
+    db.delete(doc)
+    db.commit()
+    safety.cache_invalidate(document_id)
+    try:
+        os.remove(os.path.join(storage_path, object_key))
+    except OSError:
+        pass  # already gone; the database no longer refers to it
+    return Response(status_code=204)
 
 @app.post("/upload/", status_code=201)
 async def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db)):

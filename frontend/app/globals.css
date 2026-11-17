@@ -39,3 +39,8 @@
 
 /* Web search */
 .web-toggle{display:flex;align-items:center;gap:7px;margin:10px 0 0;font-size:11px;color:#4c5e55;cursor:pointer}.web-toggle span{color:#93a097}.source-badge.web .badge-page{background:#e4eefc;color:#2e4a7a}
+
+/* Rename / delete */
+.history-item{display:flex;align-items:center;border-top:1px solid #edf0ed}.history-item .history-row{border-top:0;flex:1;min-width:0}.history-item.selected,.history-item:hover{background:#f8faf4}
+.row-actions{display:flex;gap:2px;padding-right:6px;opacity:.35;transition:opacity .15s}.history-item:hover .row-actions,.row-actions:focus-within,.row-actions.inline{opacity:1}.row-actions.inline{display:inline-flex;margin-left:8px;vertical-align:middle}
+.icon-button{border:0;background:transparent;border-radius:5px;padding:4px 6px;font-size:12px;cursor:pointer;color:#5d6b64}.icon-button:hover:not(:disabled){background:#eef3ea}.icon-button.danger:hover:not(:disabled){background:#fbeae4}.icon-button:disabled{opacity:.3;cursor:not-allowed}

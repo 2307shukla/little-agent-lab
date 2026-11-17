@@ -536,6 +536,60 @@ export default function Home() {
     }
   }
 
+  async function renameDocument(documentId: number, current: string) {
+    const name = window.prompt("Rename document", current)?.trim();
+    if (!name || name === current) return;
+    const response = await fetch(`${API}/documents/${documentId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: name }),
+    });
+    if (!response.ok) { window.alert((await response.json().catch(() => ({}))).detail ?? "Could not rename the document."); return; }
+    const updated = await response.json();
+    setDocuments((rows) => rows.map((row) => (row.document_id === documentId ? { ...row, filename: updated.filename } : row)));
+    if (selectedId === documentId) setResult((r) => (r ? { ...r, filename: updated.filename } : r));
+  }
+
+  async function deleteDocument(documentId: number, name: string) {
+    if (!window.confirm(`Delete "${name}"?\n\nThis removes the PDF, its search index, insights and its chats. It cannot be undone.`)) return;
+    const response = await fetch(`${API}/documents/${documentId}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      window.alert((await response.json().catch(() => ({}))).detail ?? "Could not delete the document.");
+      return;
+    }
+    setDocuments((rows) => rows.filter((row) => row.document_id !== documentId));
+    setWorkspaceIds((ids) => (ids ? ids.filter((id) => id !== documentId) : ids));
+    if (selectedId === documentId) {
+      activeDocumentRef.current = null;
+      setSelectedId(null);
+      setResult(null);
+      setPhase("idle");
+      resetChat();
+    }
+  }
+
+  async function renameDataset() {
+    if (!dataset) return;
+    const name = window.prompt("Rename spreadsheet", dataset.filename)?.trim();
+    if (!name || name === dataset.filename) return;
+    const response = await fetch(`${API}/datasets/${dataset.dataset_id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: name }),
+    });
+    if (!response.ok) { setDataError("Could not rename the spreadsheet."); return; }
+    const updated = await response.json();
+    setDataset(updated);
+    setDatasets((rows) => rows.map((row) => (row.dataset_id === updated.dataset_id ? { ...row, filename: updated.filename } : row)));
+  }
+
+  async function deleteDataset() {
+    if (!dataset || !window.confirm(`Delete "${dataset.filename}"? This cannot be undone.`)) return;
+    const response = await fetch(`${API}/datasets/${dataset.dataset_id}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) { setDataError("Could not delete the spreadsheet."); return; }
+    const remaining = datasets.filter((row) => row.dataset_id !== dataset.dataset_id);
+    setDatasets(remaining);
+    setAnalyses([]);
+    setDataset(null);
+    if (remaining.length) void openDataset(remaining[0].dataset_id);
+  }
+
   function newChat() {
     abortRef.current?.abort();
     setMessages([]);
@@ -820,7 +874,13 @@ export default function Home() {
         )}
         {dataset && (
           <>
-            <p className="dataset-columns"><span className="step">COLUMNS</span> {dataset.columns.map((c) => c.name).join(" · ")}</p>
+            <p className="dataset-columns">
+              <span className="step">COLUMNS</span> {dataset.columns.map((c) => c.name).join(" · ")}
+              <span className="row-actions inline">
+                <button type="button" className="icon-button" onClick={() => void renameDataset()} aria-label={`Rename ${dataset.filename}`} title="Rename">✎</button>
+                <button type="button" className="icon-button danger" onClick={() => void deleteDataset()} aria-label={`Delete ${dataset.filename}`} title="Delete" disabled={dataBusy}>🗑</button>
+              </span>
+            </p>
             <form className="question-form" onSubmit={askDataset}>
               <div className="question-row">
                 <input value={dataQuestion} onChange={(event) => setDataQuestion(event.target.value)} placeholder="e.g. Which region had the highest total revenue?" maxLength={1000} autoComplete="off" aria-label="Question about the spreadsheet" />
@@ -868,12 +928,18 @@ export default function Home() {
         {documents.length === 0 ? <p className="history-empty">Uploaded documents will appear here.</p> : (
           <div className="history-list">
             {documents.map((document) => (
-              <button className={`history-row ${selectedId === document.document_id ? "selected" : ""}`} key={document.document_id} type="button" onClick={() => void openDocument(document.document_id)}>
-                <span className="doc-icon">PDF</span>
-                <span className="doc-info"><strong>{document.filename}</strong><small>#{document.document_id} · {new Date(document.created_at).toISOString().replace("T", " ").slice(0, 16)} UTC</small></span>
-                <span className={`doc-status ${document.status}`}>{document.status}</span>
-                <span className="row-arrow" aria-hidden="true">↗</span>
-              </button>
+              <div className={`history-item ${selectedId === document.document_id ? "selected" : ""}`} key={document.document_id}>
+                <button className={`history-row ${selectedId === document.document_id ? "selected" : ""}`} type="button" onClick={() => void openDocument(document.document_id)}>
+                  <span className="doc-icon">PDF</span>
+                  <span className="doc-info"><strong>{document.filename}</strong><small>#{document.document_id} · {new Date(document.created_at).toISOString().replace("T", " ").slice(0, 16)} UTC</small></span>
+                  <span className={`doc-status ${document.status}`}>{document.status}</span>
+                  <span className="row-arrow" aria-hidden="true">↗</span>
+                </button>
+                <span className="row-actions">
+                  <button type="button" className="icon-button" onClick={() => void renameDocument(document.document_id, document.filename)} aria-label={`Rename ${document.filename}`} title="Rename">✎</button>
+                  <button type="button" className="icon-button danger" onClick={() => void deleteDocument(document.document_id, document.filename)} aria-label={`Delete ${document.filename}`} title="Delete" disabled={document.status === "processing"}>🗑</button>
+                </span>
+              </div>
             ))}
           </div>
         )}

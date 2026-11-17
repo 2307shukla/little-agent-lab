@@ -14,7 +14,7 @@ import re
 import uuid
 
 import requests
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -111,6 +111,38 @@ def get_dataset(dataset_id: int, db: Session = Depends(get_db)):
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return dataset_json(dataset)
+
+
+class DatasetRename(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+
+
+@router.patch("/datasets/{dataset_id}")
+def rename_dataset(dataset_id: int, request: DatasetRename, db: Session = Depends(get_db)):
+    dataset = db.get(models.Dataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    name = " ".join(request.filename.replace("\\", "/").split("/")[-1].split()).strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="The name cannot be blank")
+    dataset.filename = name[:255]
+    db.commit()
+    return dataset_json(dataset)
+
+
+@router.delete("/datasets/{dataset_id}", status_code=204)
+def delete_dataset(dataset_id: int, db: Session = Depends(get_db)):
+    dataset = db.get(models.Dataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    object_key = dataset.object_key
+    db.delete(dataset)
+    db.commit()
+    try:
+        os.remove(os.path.join(DATASET_DIR, object_key))
+    except OSError:
+        pass
+    return Response(status_code=204)
 
 
 @router.post("/datasets", status_code=201)
