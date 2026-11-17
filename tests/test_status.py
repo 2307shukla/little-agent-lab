@@ -56,3 +56,29 @@ def test_status_endpoint(client, all_ok, monkeypatch, tmp_path):
     body = client.get("/status").json()
     assert set(body["services"]) == set(status.CHECKS) | {"backups"}
     assert body["services"]["backups"]["state"] == "warn"  # no backups yet
+
+
+def test_busy_worker_is_ok_not_down(monkeypatch):
+    import time as _time
+    from app import safety, worker
+    worker._current.update(task="generate insights 4", since=_time.time() - 150)
+    try:
+        worker.write_heartbeat(safety.store())
+        checked = status.check_worker()
+    finally:
+        worker._current.update(task=None, since=None)
+    assert checked["state"] == "ok" and checked["detail"] == "Busy: generate insights 4 (2 min)"
+
+
+def test_stale_heartbeat_and_no_ping_is_down(monkeypatch):
+    import json, time as _time
+    from app import safety, worker
+    safety.store().set(worker.HEARTBEAT_KEY, json.dumps({"time": _time.time() - 600, "task": None}))
+    monkeypatch.setattr(worker.celery_app.control, "ping", lambda timeout=1.5: [])
+    assert status.check_worker()["state"] == "down"
+
+
+def test_idle_worker_heartbeat(monkeypatch):
+    from app import safety, worker
+    worker.write_heartbeat(safety.store())
+    assert status.check_worker() == {"state": "ok", "detail": "Background processing (idle)"}

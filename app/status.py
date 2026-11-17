@@ -63,14 +63,31 @@ def check_redis() -> dict:
         return result("down", "Redis is not reachable.")
 
 
+WORKER_STALE_SECONDS = 45
+
+
 def check_worker() -> dict:
+    """The worker's heartbeat thread keeps writing while a long job runs, so "busy" is not
+    mistaken for "down". A control ping is the fallback (e.g. an older worker)."""
+    import json
+    import time
+    from .worker import HEARTBEAT_KEY
+    try:
+        raw = safety.store().get(HEARTBEAT_KEY)
+        beat = json.loads(raw) if raw else None
+    except Exception:
+        beat = None
+    if beat and time.time() - beat.get("time", 0) < WORKER_STALE_SECONDS:
+        if beat.get("task"):
+            minutes = int((time.time() - (beat.get("since") or time.time())) // 60)
+            return result("ok", f"Busy: {beat['task']}" + (f" ({minutes} min)" if minutes else ""))
+        return result("ok", "Background processing (idle)")
     try:
         from .worker import celery_app
-        replies = celery_app.control.ping(timeout=1.5)
+        if celery_app.control.ping(timeout=1.5):
+            return result("ok", "Background processing")
     except Exception:
-        replies = []
-    if replies:
-        return result("ok", "Background processing")
+        pass
     return result("down", "No background worker is answering: uploads will not be processed.")
 
 

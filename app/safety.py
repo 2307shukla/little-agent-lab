@@ -35,6 +35,12 @@ class _MemoryStore:
             self.expiry.pop(key, None)
         return key in self.data
 
+    def set(self, key, value):
+        self.data[key] = value
+
+    def get(self, key):
+        return self.data.get(key) if self._alive(key) else None
+
     def incr(self, key):
         with self.lock:
             value = int(self.data[key]) + 1 if self._alive(key) else 1
