@@ -587,6 +587,12 @@ export default function Home() {
     setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources,
       images: (row.images ?? []).map((url: string) => `${API}${url}`), serverId: row.id, feedback: row.feedback ?? null,
       analysis: row.analysis ?? null })));
+    // The pin follows the chat: if its last answer came from a spreadsheet (still there), pin it again,
+    // so a follow-up isn't sent to the model, which would guess the numbers.
+    const lastAnswer = [...rows].reverse().find((row: any) => row.role === "assistant");
+    const sheetId: number | undefined = lastAnswer?.analysis?.dataset_id;
+    const sheetExists = sheetId !== undefined && (await fetch(`${API}/datasets/${sheetId}`).catch(() => null))?.ok;
+    setChatSheet(sheetExists ? { dataset_id: sheetId!, filename: lastAnswer.analysis.filename ?? "the spreadsheet" } : null);
   }, []);
 
   const loadSessions = useCallback(async (target: ChatTarget, openLatest: boolean) => {
