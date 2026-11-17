@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 import pytesseract
-from sqlalchemy import or_, text
+from sqlalchemy import or_, text, func
 from sqlalchemy.orm import Session
 
 from . import auth, datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
@@ -2167,6 +2167,215 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ============ NEW FEATURES: Analytics, Suggestions, Batch Operations ============
+
+@app.get("/analytics/overview")
+def analytics_overview(db: Session = Depends(get_db)):
+    """Get usage analytics and insights dashboard data."""
+    total_documents = db.query(models.Document).count()
+    processed_documents = db.query(models.Document).filter(models.Document.status == "processed").count()
+    total_chats = db.query(models.ChatSession).count()
+    total_messages = db.query(models.ChatMessage).count()
+
+    # Most-asked documents
+    most_asked = db.query(
+        models.Document.id,
+        models.Document.filename,
+        models.ChatSession.document_id
+    ).join(
+        models.ChatSession,
+        models.Document.id == models.ChatSession.document_id
+    ).group_by(
+        models.Document.id
+    ).order_by(
+        func.count(models.ChatSession.id).desc()
+    ).limit(5).all()
+
+    # Recent activity
+    recent_messages = db.query(models.ChatMessage).order_by(
+        models.ChatMessage.created_at.desc()
+    ).limit(10).all()
+
+    return {
+        "statistics": {
+            "total_documents": total_documents,
+            "processed_documents": processed_documents,
+            "total_chats": total_chats,
+            "total_messages": total_messages,
+            "processing_rate": f"{(processed_documents/max(total_documents, 1)*100):.1f}%"
+        },
+        "most_asked_documents": [
+            {"document_id": doc[0], "filename": doc[1], "chat_count": db.query(models.ChatSession).filter(
+                models.ChatSession.document_id == doc[0]
+            ).count()} for doc in most_asked
+        ],
+        "recent_activity_count": len(recent_messages)
+    }
+
+
+@app.get("/suggestions/follow-up")
+def suggest_follow_up(session_id: str, db: Session = Depends(get_db)):
+    """Generate AI-suggested follow-up questions based on the current chat."""
+    session = db.get(models.ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+
+    messages = db.query(models.ChatMessage).filter(
+        models.ChatMessage.session_id == session_id
+    ).order_by(models.ChatMessage.created_at.desc()).limit(4).all()
+
+    if not messages or len(messages) < 2:
+        return {"suggestions": ["Tell me more", "Can you elaborate?", "What about...?"]}
+
+    # Build context from last assistant message
+    last_answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
+    if not last_answer:
+        return {"suggestions": ["What else would you like to know?", "Any other questions?", "Tell me more"]}
+
+    try:
+        prompt = f"""Based on this answer, suggest 3 short follow-up questions the user might ask next.
+Answer: {last_answer[:500]}
+
+Return ONLY 3 questions, one per line, without numbering or bullets."""
+
+        reply = ollama_chat(
+            [{"role": "system", "content": "You are a helpful assistant suggesting follow-up questions."},
+             {"role": "user", "content": prompt}],
+            model=OLLAMA_FAST_MODEL, stream=False, options={"temperature": 0.7, "num_predict": 50}
+        ).json()
+
+        content = reply.get("message", {}).get("content", "")
+        suggestions = [q.strip() for q in content.split("\n") if q.strip()][:3]
+        return {"suggestions": suggestions or ["Tell me more", "Can you elaborate?", "What else?"]}
+    except Exception:
+        return {"suggestions": ["Tell me more", "Can you elaborate?", "What else do you want to know?"]}
+
+
+class BatchTagRequest(BaseModel):
+    document_ids: list[int]
+    tag_ids: list[int]
+    operation: str = Field(pattern="^(add|remove)$")
+
+
+@app.post("/batch/tags", status_code=204)
+def batch_tag_documents(request: BatchTagRequest, db: Session = Depends(get_db)):
+    """Bulk add or remove tags from multiple documents."""
+    for doc_id in request.document_ids:
+        doc = db.get(models.Document, doc_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+
+    for tag_id in request.tag_ids:
+        tag = db.get(models.DocumentTag, tag_id)
+        if tag is None:
+            raise HTTPException(status_code=404, detail=f"Tag {tag_id} not found")
+
+    if request.operation == "add":
+        for doc_id in request.document_ids:
+            for tag_id in request.tag_ids:
+                existing = db.query(models.DocumentTagMember).filter(
+                    models.DocumentTagMember.document_id == doc_id,
+                    models.DocumentTagMember.tag_id == tag_id,
+                ).first()
+                if not existing:
+                    member = models.DocumentTagMember(document_id=doc_id, tag_id=tag_id)
+                    db.add(member)
+    elif request.operation == "remove":
+        for doc_id in request.document_ids:
+            db.query(models.DocumentTagMember).filter(
+                models.DocumentTagMember.document_id == doc_id,
+                models.DocumentTagMember.tag_id.in_(request.tag_ids),
+            ).delete(synchronize_session=False)
+
+    db.commit()
+    return Response(status_code=204)
+
+
+class BatchCollectionRequest(BaseModel):
+    document_ids: list[int]
+    collection_id: int
+    operation: str = Field(pattern="^(add|remove)$")
+
+
+@app.post("/batch/collections", status_code=204)
+def batch_collection_documents(request: BatchCollectionRequest, db: Session = Depends(get_db)):
+    """Bulk add or remove documents from a collection."""
+    collection = db.get(models.DocumentCollection, request.collection_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+
+    for doc_id in request.document_ids:
+        doc = db.get(models.Document, doc_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+
+    if request.operation == "add":
+        for doc_id in request.document_ids:
+            existing = db.query(models.DocumentCollectionMember).filter(
+                models.DocumentCollectionMember.document_id == doc_id,
+                models.DocumentCollectionMember.collection_id == request.collection_id,
+            ).first()
+            if not existing:
+                member = models.DocumentCollectionMember(
+                    document_id=doc_id,
+                    collection_id=request.collection_id
+                )
+                db.add(member)
+    elif request.operation == "remove":
+        db.query(models.DocumentCollectionMember).filter(
+            models.DocumentCollectionMember.document_id.in_(request.document_ids),
+            models.DocumentCollectionMember.collection_id == request.collection_id,
+        ).delete(synchronize_session=False)
+
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/export/workspace")
+def export_workspace_data(db: Session = Depends(get_db)):
+    """Export all workspace data (chats, documents metadata) as JSON for backup."""
+    documents = db.query(models.Document).all()
+    sessions = db.query(models.ChatSession).all()
+    collections = db.query(models.DocumentCollection).all()
+    tags = db.query(models.DocumentTag).all()
+
+    export_data = {
+        "version": VERSION,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "documents": [
+            {
+                "id": d.id,
+                "filename": d.filename,
+                "status": d.status,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            }
+            for d in documents
+        ],
+        "collections": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "description": c.description,
+            }
+            for c in collections
+        ],
+        "tags": [
+            {"id": t.id, "name": t.name}
+            for t in tags
+        ],
+        "chats_count": len(sessions),
+        "total_documents": len(documents),
+    }
+
+    return JSONResponse(
+        export_data,
+        headers={"Content-Disposition": f"attachment; filename=workspace-export-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.json"}
+    )
+
+
+# ============ END NEW FEATURES ============
 
 
 @app.post("/documents/{document_id}/ask")
