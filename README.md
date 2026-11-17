@@ -1,5 +1,7 @@
 # 🧪 Little Agent Lab
 
+[![tests](https://github.com/2307shukla/little-agent-lab/actions/workflows/tests.yml/badge.svg)](https://github.com/2307shukla/little-agent-lab/actions/workflows/tests.yml)
+
 An open-source playground for local AI document workflows.
 
 Little Agent Lab is a private, local AI assistant for your documents and spreadsheets.
@@ -132,6 +134,33 @@ The 🎙 button records a question in the browser; the API forwards the audio to
 - **Semantic cache:** a first question in a chat is embedded and compared with earlier questions about the same document. A cached answer is reused only if the cosine similarity is at least 0.95 **and** both questions have the same content words, so near-identical questions with different meanings ("domestic" vs "international" travel) never share an answer. Follow-ups and tool questions are never cached; re-indexing a document clears its cache. Cached answers are labelled in the UI.
 
 All three fail open: if Redis is unavailable the limiter allows requests and the cache is skipped.
+
+## Backups
+
+```powershell
+.\scriptsackup.ps1            # encrypted, incremental backup (prunes snapshots older than 30 days, keeps at least 3)
+.\scriptsackup.ps1 -Verify    # also restore it into throwaway containers and check rows, vectors and files
+.\scriptsackup.ps1 -List
+.\scriptsackup.ps1 -Restore 20261117-020000   # asks you to type RESTORE first
+.\scripts\schedule-backup.ps1   # Windows scheduled task: backup + verify every night at 02:00
+```
+
+- **What it covers:** a Postgres dump, a Qdrant snapshot, and every uploaded PDF and spreadsheet, written to `.ackups` (ignored by git).
+- **Encryption:** AES-256-GCM. Set `BACKUP_PASSPHRASE` in `.env`, and keep a copy somewhere safe: without it the backups cannot be read.
+- **Incremental files:** files are stored once under a keyed hash, so later backups only add new files. The database dump is small and is taken in full each time.
+- **Restore test:** `-Verify` restores into a throwaway Postgres and Qdrant that keep data only in memory, then compares row counts, vector counts and every file's checksum with what was backed up.
+- **Status and alerts:** every run is logged to `backups/log.jsonl` and shown in the app's status bar. Set `ALERT_WEBHOOK_URL` (a Slack or Teams incoming webhook) to be alerted when a backup fails.
+- **Optional cloud copy:** set `S3_ENDPOINT`, `S3_BUCKET` and keys for any S3-compatible storage (Cloudflare R2 and Backblaze B2 have free tiers). Only new files are uploaded, everything is already encrypted, and pruned snapshots are deleted remotely too.
+
+## Database migrations
+
+The schema is managed by Alembic (`migrations/`). The API applies pending migrations on startup. A database created before migrations existed is adopted at the baseline without touching its data. After changing `app/models.py`:
+
+```powershell
+docker compose exec api alembic revision --autogenerate -m "describe the change"
+```
+
+A test fails if the migrations and the models ever disagree.
 
 ## Observability (Phoenix)
 
