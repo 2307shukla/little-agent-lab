@@ -2,7 +2,14 @@
 
 An open-source playground for local AI document workflows.
 
-Little Agent Lab uploads PDFs, creates a local summary, indexes page-level text chunks for semantic search, and answers questions with page citations. The Next.js frontend, API, PostgreSQL, and Qdrant run in Docker. PDFs are stored in the project’s local `data/uploads` folder. Ollama runs on the host machine.
+Little Agent Lab is a private, local AI assistant for your documents and spreadsheets.
+
+- **Upload PDFs** and get a summary and insights (key facts, people, amounts, a timeline). Text, scans (OCR) and charts (a vision model) are all read.
+- **Chat with one PDF or across all of them.** Answers stream in word by word, remember the conversation, and cite the file and page.
+- **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
+- **Optional extras:** voice (speak questions, hear answers) and a web search fallback.
+
+Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
 ## Requirements
 
@@ -63,6 +70,10 @@ Measured on this project's evaluation set (14 questions, Snapdragon X, 16 GB RAM
 | `llama3.1:8b` (default) | 14/14 | 14/14 | ~4-5 s | ~11 s |
 
 `llama3.1:8b` is the default: it reads documents more carefully (for example, it identifies an invoice's issuer from an unlabeled header) and supports tool calling, which `llama3:8b` does not. 70B models need roughly 40 GB of RAM. To switch, change `OLLAMA_MODEL` in `docker-compose.yml`, run `ollama pull <model>`, then `docker compose up -d api worker`.
+
+## Chat across documents
+
+Switch the chat panel to **All documents** (or click **Ask across all** in Recent documents) to search every processed PDF at once. You can untick files to narrow the search. A chat keeps the set of documents it started with, and workspace chats are saved separately from single-document chats. Answers cite `[file name, Page N]`, and the badges open the right PDF. Identical passages from duplicate uploads are shown once. API: `POST /ask` and `POST /ask/stream` with an optional `document_ids` list, and `GET /workspace/sessions`.
 
 ## Document insights
 
@@ -165,17 +176,16 @@ docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c
 
 ## Current scope
 
-- [x] Local PostgreSQL Compose configuration and filesystem PDF storage
-- [x] PDF upload API with size and basic type checks
-- [x] Text extraction and Ollama summarization endpoint
-- [x] Retrieve saved document status and summary
-- [x] List recent documents and reopen saved summaries
-- [x] Redis-backed background worker for PDF processing
-- [x] Retry failed document processing from the dashboard
-- [x] Local Tesseract OCR for scanned and mixed-content PDFs
-- [x] Next.js upload and summary interface
-- [x] Qdrant retrieval and page-level citations
-- [x] Local Q&A evaluation script for citation coverage and expected phrases
+- [x] PDF upload, text extraction, OCR for scans, and vision descriptions of charts and images
+- [x] Background processing (Celery + Redis): summary, page chunks, and insights (summary, entities, timeline)
+- [x] Hybrid search (Qdrant vectors + BM25), multi-query, cross-encoder reranking, sentence-level compression
+- [x] Streaming chat with memory, query rewriting, a tool call and reasoning; page citations that open the PDF
+- [x] Chat with one document or across all or selected documents
+- [x] Spreadsheet analysis (CSV/XLSX) with model-written pandas code in an isolated sandbox
+- [x] Optional voice (Whisper + Kokoro) and optional web search (SearXNG), both off by default
+- [x] Rate limiting, a prompt-injection guardrail and a semantic answer cache (Redis)
+- [x] Observability with Arize Phoenix; evaluation sets for documents and charts
+- [x] Unit tests for the API (pytest) and the sandbox (escape attempts and resource limits)
 
 The API creates its Qdrant collection and PostgreSQL tables on startup for this starter. Add Alembic migrations before evolving the schema. Older completed documents are indexed automatically the first time you ask a question about them.
 
