@@ -138,14 +138,14 @@ All three fail open: if Redis is unavailable the limiter allows requests and the
 ## Backups
 
 ```powershell
-.\scriptsackup.ps1            # encrypted, incremental backup (prunes snapshots older than 30 days, keeps at least 3)
-.\scriptsackup.ps1 -Verify    # also restore it into throwaway containers and check rows, vectors and files
-.\scriptsackup.ps1 -List
-.\scriptsackup.ps1 -Restore 20261117-020000   # asks you to type RESTORE first
+.\scripts\backup.ps1            # encrypted, incremental backup (prunes snapshots older than 30 days, keeps at least 3)
+.\scripts\backup.ps1 -Verify    # also restore it into throwaway containers and check rows, vectors and files
+.\scripts\backup.ps1 -List
+.\scripts\backup.ps1 -Restore 20261117-020000   # asks you to type RESTORE first
 .\scripts\schedule-backup.ps1   # Windows scheduled task: backup + verify every night at 02:00
 ```
 
-- **What it covers:** a Postgres dump, a Qdrant snapshot, and every uploaded PDF and spreadsheet, written to `.ackups` (ignored by git).
+- **What it covers:** a Postgres dump, a Qdrant snapshot, and every uploaded PDF and spreadsheet, written to `.\backups` (ignored by git).
 - **Encryption:** AES-256-GCM. Set `BACKUP_PASSPHRASE` in `.env`, and keep a copy somewhere safe: without it the backups cannot be read.
 - **Incremental files:** files are stored once under a keyed hash, so later backups only add new files. The database dump is small and is taken in full each time.
 - **Restore test:** `-Verify` restores into a throwaway Postgres and Qdrant that keep data only in memory, then compares row counts, vector counts and every file's checksum with what was backed up.
