@@ -22,7 +22,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import datasets, figures, insights, migrations, models, reranker, safety, tracing, voice, websearch
+from . import datasets, figures, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -234,6 +234,12 @@ def backups_status():
         "repository_bytes": total,
         "recent": entries[-10:][::-1],
     }
+
+
+@app.get("/status")
+def system_status():
+    """Health of every service, for the status bar."""
+    return status.system_status(backups_status())
 
 
 # --- Voice ------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import Markdown from "./Markdown";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 type DocumentResult = {
@@ -33,6 +34,17 @@ type ChatMessage = {
 };
 type SessionRow = { session_id: string; title: string; updated_at: string; document_ids?: number[] | null };
 type ChatScope = "document" | "workspace";
+type QueueItem = { id: string; name: string; kind: "pdf" | "sheet" | "other"; status: "waiting" | "uploading" | "queued" | "done" | "error"; message?: string };
+type Theme = "system" | "light" | "dark";
+const isPdf = (f: File) => f.name.toLowerCase().endsWith(".pdf");
+const isSheet = (f: File) => /\.(csv|tsv|xlsx|xlsm)$/i.test(f.name);
+type ServiceState = { state: "ok" | "warn" | "down" | "off"; detail: string };
+type SystemStatus = { overall: "ok" | "warn" | "down"; services: Record<string, ServiceState> };
+const SERVICE_LABELS: Record<string, string> = {
+  ollama: "AI model (Ollama)", database: "Database", vectors: "Vector search", redis: "Redis",
+  worker: "Background worker", reranker: "Reranker", sandbox: "Spreadsheet sandbox",
+  voice: "Voice", web: "Web search", backups: "Backups",
+};
 type DatasetRow = { dataset_id: number; filename: string; rows: number };
 type DatasetDetail = DatasetRow & { columns: { name: string; dtype: string }[] };
 type AnalysisResult = { kind: string; rows?: number; columns?: string[]; data: any; text: string };
@@ -103,6 +115,70 @@ export default function Home() {
   const threadEndRef = useRef<HTMLDivElement>(null);
 
   const [insights, setInsights] = useState<Insights | null>(null);
+  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [docFilter, setDocFilter] = useState("");
+  const [theme, setTheme] = useState<Theme>("system");
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("lal-theme");
+      if (saved === "light" || saved === "dark") setTheme(saved);
+    } catch {
+      // Storage can be unavailable (private mode); the system theme is used.
+    }
+  }, []);
+  useEffect(() => {
+    if (theme === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    try { window.localStorage.setItem("lal-theme", theme); } catch { /* ignore */ }
+  }, [theme]);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [apiDown, setApiDown] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const check = () => fetch(`${API}/status`).then((r) => r.json())
+      .then((s: SystemStatus) => { setSystemStatus(s); setApiDown(false); })
+      .catch(() => setApiDown(true));
+    void check();
+    const timer = window.setInterval(check, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function copyAnswer(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1500);
+    } catch {
+      // Clipboard can be blocked; nothing else to do.
+    }
+  }
+
+  function exportChat() {
+    const title = chatScope === "workspace" ? "Workspace chat" : `Chat about ${result?.filename ?? "document"}`;
+    const lines = [`# ${title}`, "", `_Exported ${new Date().toLocaleString()} from Little Agent Lab_`, ""];
+    for (const m of messages) {
+      if (m.role === "user") { lines.push(`## Q: ${m.content}`, ""); continue; }
+      lines.push(m.content || "_(no answer)_", "");
+      if (m.sources?.length) {
+        lines.push("**Sources**", "");
+        for (const s of m.sources) {
+          lines.push(s.kind === "web" ? `- [Web ${s.web_index}] ${s.title} - ${s.url}` : `- ${s.filename}, page ${s.page}: "${s.excerpt.replace(/\s+/g, " ").slice(0, 160)}"`);
+        }
+        lines.push("");
+      }
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${new Date().toISOString().slice(0, 10)}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
   const [datasets, setDatasets] = useState<DatasetRow[]>([]);
   const [dataset, setDataset] = useState<DatasetDetail | null>(null);
   const [dataQuestion, setDataQuestion] = useState("");
@@ -129,7 +205,10 @@ export default function Home() {
   async function uploadDataset(event: ChangeEvent<HTMLInputElement>) {
     const chosen = event.target.files?.[0];
     event.target.value = "";
-    if (!chosen) return;
+    if (chosen) await uploadDatasetFile(chosen);
+  }
+
+  async function uploadDatasetFile(chosen: File): Promise<string | null> {
     setDataBusy(true);
     setDataError("");
     try {
@@ -141,8 +220,11 @@ export default function Home() {
       setDatasets((rows) => [payload, ...rows]);
       setDataset(payload);
       setAnalyses([]);
+      return null;
     } catch (cause) {
-      setDataError(cause instanceof Error ? cause.message : "Could not read this file.");
+      const message = cause instanceof Error ? cause.message : "Could not read this file.";
+      setDataError(message);
+      return message;
     } finally {
       setDataBusy(false);
     }
@@ -360,7 +442,44 @@ export default function Home() {
   }, []);
 
   function selectFile(event: ChangeEvent<HTMLInputElement>) {
-    const selected = event.target.files?.[0] ?? null;
+    const chosen = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (chosen.length) void handleFiles(chosen);
+  }
+
+  /** One PDF: the normal upload flow. Several files or spreadsheets: upload them all in turn. */
+  async function handleFiles(list: File[]) {
+    if (list.length === 1 && isPdf(list[0])) { chooseSinglePdf(list[0]); return; }
+    const items: QueueItem[] = list.map((f) => ({ id: nextId(), name: f.name, kind: isPdf(f) ? "pdf" : isSheet(f) ? "sheet" : "other", status: "waiting" }));
+    setQueue((current) => [...items, ...current].slice(0, 20));
+    const update = (id: string, patch: Partial<QueueItem>) => setQueue((current) => current.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      const item = items[i];
+      if (item.kind === "other") { update(item.id, { status: "error", message: "Only PDF, CSV and Excel files are supported" }); continue; }
+      update(item.id, { status: "uploading" });
+      if (item.kind === "sheet") {
+        const failure = await uploadDatasetFile(f);
+        update(item.id, failure ? { status: "error", message: failure } : { status: "done", message: "Added to spreadsheets" });
+        continue;
+      }
+      try {
+        const body = new FormData();
+        body.append("file", f);
+        const upload = await fetch(`${API}/upload/`, { method: "POST", body });
+        const uploaded = await upload.json();
+        if (!upload.ok) throw new Error(uploaded.detail ?? "Upload failed");
+        const queued = await fetch(`${API}/process/${uploaded.document_id}`, { method: "POST" });
+        if (!queued.ok) throw new Error((await queued.json()).detail ?? "Could not start processing");
+        update(item.id, { status: "queued", message: "Processing in the background" });
+      } catch (cause) {
+        update(item.id, { status: "error", message: cause instanceof Error ? cause.message : "Upload failed" });
+      }
+      void refreshDocuments();
+    }
+  }
+
+  function chooseSinglePdf(selected: File) {
     setFile(selected);
     activeDocumentRef.current = null;
     setSelectedId(null);
@@ -654,6 +773,13 @@ export default function Home() {
     }
   }
 
+  const anyProcessing = documents.some((d) => d.status === "processing" || d.status === "uploaded");
+  useEffect(() => {
+    if (!anyProcessing) return;
+    const timer = window.setInterval(() => void refreshDocuments(), 4000);
+    return () => window.clearInterval(timer);
+  }, [anyProcessing, refreshDocuments]);
+
   const busy = phase === "uploading" || phase === "processing";
   const completedDocuments = documents.filter((d) => d.status === "completed");
   const documentChatReady = result?.status === "completed" && !!selectedId;
@@ -662,7 +788,24 @@ export default function Home() {
     <main className="shell">
       <header className="topbar">
         <a className="brand" href="#" aria-label="Little Agent Lab home"><span className="brand-mark">L</span><span>little agent lab</span></a>
-        <span className="local-badge"><i /> LOCAL WORKSPACE</span>
+        <div className="topbar-actions">
+        <button type="button" className="theme-button" onClick={() => setTheme((t) => (t === "system" ? "dark" : t === "dark" ? "light" : "system"))} title={`Theme: ${theme} (click to change)`} aria-label={`Colour theme: ${theme}`}>
+          {theme === "dark" ? "☾" : theme === "light" ? "☀" : "◐"}
+        </button>
+        <div className="status-area">
+          <button type="button" className={`status-button ${apiDown ? "down" : systemStatus?.overall ?? "pending"}`} onClick={() => setStatusOpen((open) => !open)} aria-expanded={statusOpen}>
+            <i /> {apiDown ? "API OFFLINE" : !systemStatus ? "CHECKING…" : systemStatus.overall === "ok" ? "ALL SYSTEMS LOCAL & OK" : systemStatus.overall === "warn" ? "RUNNING, CHECK STATUS" : "SOMETHING IS DOWN"}
+          </button>
+          {statusOpen && (
+            <div className="status-panel" role="dialog" aria-label="Service status">
+              {apiDown ? <p className="status-row down"><i /> <span><strong>API</strong><small>Not reachable. Is Docker Desktop running? Then run docker compose up -d.</small></span></p>
+                : systemStatus && Object.entries(systemStatus.services).map(([name, service]) => (
+                  <p className={`status-row ${service.state}`} key={name}><i /><span><strong>{SERVICE_LABELS[name] ?? name}</strong><small>{service.detail}</small></span></p>
+                ))}
+            </div>
+          )}
+        </div>
+        </div>
       </header>
       <section className="intro">
         <div className="eyebrow"><span>01</span> DOCUMENT EXPERIMENT</div>
@@ -673,17 +816,31 @@ export default function Home() {
         <div className="panel upload-panel">
           <div className="panel-heading"><div><span className="step">STEP 01</span><h2>Add a document</h2></div><span className="file-kind">PDF · MAX 20 MB</span></div>
           <form onSubmit={submit}>
-            <input ref={inputRef} className="file-input" type="file" accept="application/pdf,.pdf" onChange={selectFile} aria-label="Choose a PDF" />
-            <button className={`dropzone ${file ? "has-file" : ""}`} type="button" onClick={() => inputRef.current?.click()} disabled={busy}>
+            <input ref={inputRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm" onChange={selectFile} aria-label="Choose PDF, CSV or Excel files" />
+            <button className={`dropzone ${file ? "has-file" : ""} ${dragging ? "dragging" : ""}`} type="button" onClick={() => inputRef.current?.click()} disabled={busy}
+              onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(event) => { event.preventDefault(); setDragging(false); const dropped = Array.from(event.dataTransfer.files); if (dropped.length) void handleFiles(dropped); }}>
               <span className="upload-icon">↑</span>
-              <span className="drop-title">{file ? file.name : "Choose a PDF to get started"}</span>
-              <span className="drop-hint">{file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB · Select another file` : "Select a file from your computer"}</span>
+              <span className="drop-title">{dragging ? "Drop to upload" : file ? file.name : "Drop PDFs or spreadsheets here"}</span>
+              <span className="drop-hint">{file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB · Select another file` : "or click to choose · several files at once are fine"}</span>
             </button>
             <button className="submit" type="submit" disabled={!file || busy}>
               {phase === "uploading" ? "Uploading…" : phase === "processing" ? "Reading and indexing…" : "Upload and prepare document"}
               {!busy && <span aria-hidden="true">↗</span>}
             </button>
           </form>
+          {queue.length > 0 && (
+            <ul className="upload-queue" aria-live="polite">
+              {queue.map((q) => (
+                <li key={q.id} className={q.status}>
+                  <span className="queue-name">{q.kind === "sheet" ? "▦" : q.kind === "pdf" ? "▤" : "?"} {q.name}</span>
+                  <span className="queue-status">{q.status === "uploading" ? "uploading…" : q.status === "waiting" ? "waiting" : q.message ?? q.status}</span>
+                </li>
+              ))}
+              <li className="queue-clear"><button type="button" className="icon-button" onClick={() => setQueue([])}>Clear list</button></li>
+            </ul>
+          )}
           <p className="privacy-note"><span>⌑</span> Local Ollama summaries and embeddings. No paid API is used.</p>
         </div>
         <div className="panel result-panel" aria-live="polite">
@@ -770,6 +927,7 @@ export default function Home() {
                   {sessions.map((s) => <option key={s.session_id} value={s.session_id}>{s.title}</option>)}
                 </select>
               )}
+              <button className="ghost-button" type="button" onClick={exportChat} disabled={asking || messages.length === 0} title="Download this chat as Markdown">⤓ Export</button>
               <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
             </div>
           </div>
@@ -803,9 +961,12 @@ export default function Home() {
                     <p>{m.reasoning.trim()}</p>
                   </details>
                 ) : null}
-                {m.content ? <p className="answer-text">{m.content}{m.pending && <span className="caret" />}</p>
+                {m.content ? <div className="answer-text">{m.pending ? <p>{m.content}<span className="caret" /></p> : <Markdown text={m.content} />}</div>
                   : m.pending && !m.reasoning ? <div className="answer-loading"><span className="spinner" /><span>Finding relevant pages…</span></div> : null}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
+                {!m.pending && m.content && (
+                  <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
+                )}
                 {voiceEnabled && !m.pending && m.content && (
                   <button className={`speak-button ${speakingId === m.id ? "active" : ""}`} type="button" onClick={() => void speak(m.id, m.content)} aria-label={speakingId === m.id ? "Stop reading aloud" : "Read answer aloud"}>
                     {speakingId === m.id ? "■ Stop" : "🔊 Listen"}
@@ -900,7 +1061,7 @@ export default function Home() {
                 <p className="ask-error" role="alert">{a.error}</p>
               ) : (
                 <div className="bubble assistant">
-                  <p className="answer-text">{a.answer}</p>
+                  <div className="answer-text"><Markdown text={a.answer ?? ""} /></div>
                   {a.result?.kind === "table" && Array.isArray(a.result.data) ? (
                     <div className="result-table-wrap">
                       <table className="result-table">
@@ -920,6 +1081,9 @@ export default function Home() {
       <section className="panel history-panel">
         <div className="panel-heading">
           <div><span className="step">YOUR WORKSPACE</span><h2>Recent documents</h2></div>
+          {documents.length > 3 && (
+            <input className="doc-search" type="search" value={docFilter} onChange={(event) => setDocFilter(event.target.value)} placeholder="Search documents…" aria-label="Search documents" />
+          )}
           <div className="chat-controls">
             {completedDocuments.length > 1 && <button className="ghost-button" type="button" onClick={() => { switchScope("workspace"); window.setTimeout(() => document.querySelector(".ask-panel")?.scrollIntoView({ behavior: "smooth" }), 50); }}>Ask across all ↗</button>}
             <span className="file-kind">{documents.length} SAVED</span>
@@ -927,7 +1091,10 @@ export default function Home() {
         </div>
         {documents.length === 0 ? <p className="history-empty">Uploaded documents will appear here.</p> : (
           <div className="history-list">
-            {documents.map((document) => (
+            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).length === 0 && (
+              <p className="history-empty">No documents match “{docFilter}”.</p>
+            )}
+            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).map((document) => (
               <div className={`history-item ${selectedId === document.document_id ? "selected" : ""}`} key={document.document_id}>
                 <button className={`history-row ${selectedId === document.document_id ? "selected" : ""}`} type="button" onClick={() => void openDocument(document.document_id)}>
                   <span className="doc-icon">PDF</span>

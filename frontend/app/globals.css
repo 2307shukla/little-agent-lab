@@ -44,3 +44,62 @@
 .history-item{display:flex;align-items:center;border-top:1px solid #edf0ed}.history-item .history-row{border-top:0;flex:1;min-width:0}.history-item.selected,.history-item:hover{background:#f8faf4}
 .row-actions{display:flex;gap:2px;padding-right:6px;opacity:.35;transition:opacity .15s}.history-item:hover .row-actions,.row-actions:focus-within,.row-actions.inline{opacity:1}.row-actions.inline{display:inline-flex;margin-left:8px;vertical-align:middle}
 .icon-button{border:0;background:transparent;border-radius:5px;padding:4px 6px;font-size:12px;cursor:pointer;color:#5d6b64}.icon-button:hover:not(:disabled){background:#eef3ea}.icon-button.danger:hover:not(:disabled){background:#fbeae4}.icon-button:disabled{opacity:.3;cursor:not-allowed}
+
+/* Status bar */
+.status-area{position:relative}.status-button{display:flex;align-items:center;gap:8px;border:0;background:transparent;font:10px Consolas,monospace;letter-spacing:.04em;color:#587168;cursor:pointer;padding:6px 8px;border-radius:6px}.status-button:hover{background:#eef3ea}.status-button i,.status-row i{width:7px;height:7px;border-radius:50%;flex:none;background:#b9c4bd}
+.status-button.ok i,.status-row.ok i{background:#84b74d;box-shadow:0 0 0 3px #e4efcf}.status-button.warn i,.status-row.warn i{background:#d9a441;box-shadow:0 0 0 3px #f6ead0}.status-button.down i,.status-row.down i{background:#c0533a;box-shadow:0 0 0 3px #f6ddd5}.status-button.down{color:#a14e32}.status-row.off i{background:#c8d0cb}
+.status-panel{position:absolute;right:0;top:calc(100% + 6px);z-index:20;width:330px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px #1b2e2422;padding:8px}.status-row{display:flex;gap:10px;align-items:flex-start;margin:0;padding:7px 8px;border-radius:6px}.status-row i{margin-top:5px}.status-row span{display:flex;flex-direction:column;gap:2px}.status-row strong{font-size:12px}.status-row small{font-size:11px;color:#72807b;line-height:1.4}.status-row.off{opacity:.7}
+/* Markdown answers */
+.md p{margin:0 0 8px}.md p:last-child{margin-bottom:0}.md-list{margin:4px 0 8px;padding-left:20px}.md-list li{margin:2px 0}.md-code{font:12px Consolas,monospace;background:#eef2ec;border-radius:4px;padding:1px 5px}.md-heading{font-weight:700}.md-cite{font:600 9px Consolas,monospace;background:#edf5dc;color:#4c713a;border-radius:999px;padding:1px 6px;margin:0 1px;white-space:nowrap;vertical-align:1px}
+.answer-text{white-space:normal}.answer-text p{white-space:pre-wrap}
+
+/* Upload queue, document search, theme button */
+.dropzone.dragging{border-color:#628c5b;background:#f2f8e6;border-style:solid}
+.upload-queue{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}.upload-queue li{display:flex;justify-content:space-between;gap:10px;font-size:11px;padding:5px 8px;border:1px solid #e3eae4;border-radius:6px}.queue-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queue-status{color:#72807b;white-space:nowrap}.upload-queue li.error .queue-status{color:#a14e32}.upload-queue li.queued .queue-status,.upload-queue li.done .queue-status{color:#618448}.upload-queue li.queue-clear{border:0;justify-content:flex-end;padding:0}
+.doc-search{height:32px;border:1px solid var(--line);border-radius:6px;padding:0 10px;font:12px 'Segoe UI',Arial,sans-serif;min-width:0;width:200px;background:#fbfcf9}
+.topbar-actions{display:flex;align-items:center;gap:6px}.theme-button{border:0;background:transparent;font-size:15px;cursor:pointer;color:#587168;border-radius:6px;padding:4px 8px}.theme-button:hover{background:#eef3ea}
+@media(max-width:760px){.doc-search{width:130px}.status-panel{width:min(330px,calc(100vw - 42px))}}
+/* Dark mode: follows Windows unless a theme is chosen in the top bar. Every selector is
+   scoped, so nothing here applies in light mode. */
+@media (prefers-color-scheme: dark){
+:root:not([data-theme="light"]){--ink:#e4ece6;--muted:#9aa8a0;--line:#2c3a34;--paper:#111815;--deep:#2f6b5c;--mint:#1c2823;--surface:#18211d;--surface-2:#1f2a25;--text-2:#c4d0c8;--text-3:#8f9d95;}
+:root:not([data-theme="light"]) body{background:var(--paper)}
+:root:not([data-theme="light"]) .panel,:root:not([data-theme="light"]) .status-panel,:root:not([data-theme="light"]) .ghost-button,:root:not([data-theme="light"]) .history-row,:root:not([data-theme="light"]) .icon-button,:root:not([data-theme="light"]) .doc-search,:root:not([data-theme="light"]) .scope-toggle button,:root:not([data-theme="light"]) .mic-button,:root:not([data-theme="light"]) .source-badge,:root:not([data-theme="light"]) .speak-button,:root:not([data-theme="light"]) .doc-chip{background:var(--surface);color:var(--ink);border-color:var(--line)}
+:root:not([data-theme="light"]) .panel{box-shadow:none}
+:root:not([data-theme="light"]) .intro h1{color:var(--ink)}
+:root:not([data-theme="light"]) .intro h1 em{color:#9fd36a}
+:root:not([data-theme="light"]) .lead,:root:not([data-theme="light"]) .history-empty,:root:not([data-theme="light"]) .thread-empty,:root:not([data-theme="light"]) .privacy-note,:root:not([data-theme="light"]) .drop-hint,:root:not([data-theme="light"]) .step,:root:not([data-theme="light"]) .file-kind,:root:not([data-theme="light"]) .doc-info small,:root:not([data-theme="light"]) .status-row small,:root:not([data-theme="light"]) .queue-status{color:var(--text-3)}
+:root:not([data-theme="light"]) .summary>p,:root:not([data-theme="light"]) .insight-summary,:root:not([data-theme="light"]) .answer-block>p,:root:not([data-theme="light"]) .bubble.assistant,:root:not([data-theme="light"]) .citation p,:root:not([data-theme="light"]) .result-value,:root:not([data-theme="light"]) .dataset-columns,:root:not([data-theme="light"]) .timeline li,:root:not([data-theme="light"]) .status-row strong,:root:not([data-theme="light"]) .doc-info strong,:root:not([data-theme="light"]) .answer-text{color:var(--text-2)}
+:root:not([data-theme="light"]) .dropzone,:root:not([data-theme="light"]) .question-row input,:root:not([data-theme="light"]) .chat-controls select,:root:not([data-theme="light"]) .bubble.assistant,:root:not([data-theme="light"]) .citation,:root:not([data-theme="light"]) .code-block,:root:not([data-theme="light"]) .result-table th{background:var(--surface-2);color:var(--ink);border-color:var(--line)}
+:root:not([data-theme="light"]) .history-item,:root:not([data-theme="light"]) .result-table th,:root:not([data-theme="light"]) .result-table td,:root:not([data-theme="light"]) .timeline,:root:not([data-theme="light"]) .reasoning,:root:not([data-theme="light"]) .answer-block,:root:not([data-theme="light"]) .completed,:root:not([data-theme="light"]) .result-meta,:root:not([data-theme="light"]) .upload-queue li,:root:not([data-theme="light"]) .topbar,:root:not([data-theme="light"]) footer{border-color:var(--line)}
+:root:not([data-theme="light"]) .history-item.selected,:root:not([data-theme="light"]) .history-item:hover,:root:not([data-theme="light"]) .history-row:hover,:root:not([data-theme="light"]) .history-row.selected,:root:not([data-theme="light"]) .status-button:hover,:root:not([data-theme="light"]) .theme-button:hover,:root:not([data-theme="light"]) .ghost-button:hover:not(:disabled),:root:not([data-theme="light"]) .source-badge:hover,:root:not([data-theme="light"]) .icon-button:hover:not(:disabled){background:var(--surface-2)}
+:root:not([data-theme="light"]) .entity-chip{background:var(--surface-2);border-color:var(--line);color:var(--text-2)}
+:root:not([data-theme="light"]) .doc-chip.on{background:#22331f;border-color:#3d5a2f;color:var(--ink)}
+:root:not([data-theme="light"]) .md-code{background:#26332d;color:var(--ink)}
+:root:not([data-theme="light"]) .md-cite{background:#2a3d22;color:#b9e08b}
+:root:not([data-theme="light"]) .ask-error,:root:not([data-theme="light"]) .error-state{background:#2a1b17;border-color:#5a3328;color:#f0b8a6}
+:root:not([data-theme="light"]) .error-state strong{color:#f0b8a6}
+:root:not([data-theme="light"]) .scope-toggle button.active,:root:not([data-theme="light"]) .submit,:root:not([data-theme="light"]) .ask-button{background:var(--deep);color:#fff}
+:root:not([data-theme="light"]) .brand,:root:not([data-theme="light"]) .status-button,:root:not([data-theme="light"]) .theme-button,:root:not([data-theme="light"]) .local-badge{color:var(--text-2)}
+:root:not([data-theme="light"]) .dropzone.dragging{background:#22331f;border-color:#6d934d}
+}
+:root[data-theme="dark"]{--ink:#e4ece6;--muted:#9aa8a0;--line:#2c3a34;--paper:#111815;--deep:#2f6b5c;--mint:#1c2823;--surface:#18211d;--surface-2:#1f2a25;--text-2:#c4d0c8;--text-3:#8f9d95;}
+:root[data-theme="dark"] body{background:var(--paper)}
+:root[data-theme="dark"] .panel,:root[data-theme="dark"] .status-panel,:root[data-theme="dark"] .ghost-button,:root[data-theme="dark"] .history-row,:root[data-theme="dark"] .icon-button,:root[data-theme="dark"] .doc-search,:root[data-theme="dark"] .scope-toggle button,:root[data-theme="dark"] .mic-button,:root[data-theme="dark"] .source-badge,:root[data-theme="dark"] .speak-button,:root[data-theme="dark"] .doc-chip{background:var(--surface);color:var(--ink);border-color:var(--line)}
+:root[data-theme="dark"] .panel{box-shadow:none}
+:root[data-theme="dark"] .intro h1{color:var(--ink)}
+:root[data-theme="dark"] .intro h1 em{color:#9fd36a}
+:root[data-theme="dark"] .lead,:root[data-theme="dark"] .history-empty,:root[data-theme="dark"] .thread-empty,:root[data-theme="dark"] .privacy-note,:root[data-theme="dark"] .drop-hint,:root[data-theme="dark"] .step,:root[data-theme="dark"] .file-kind,:root[data-theme="dark"] .doc-info small,:root[data-theme="dark"] .status-row small,:root[data-theme="dark"] .queue-status{color:var(--text-3)}
+:root[data-theme="dark"] .summary>p,:root[data-theme="dark"] .insight-summary,:root[data-theme="dark"] .answer-block>p,:root[data-theme="dark"] .bubble.assistant,:root[data-theme="dark"] .citation p,:root[data-theme="dark"] .result-value,:root[data-theme="dark"] .dataset-columns,:root[data-theme="dark"] .timeline li,:root[data-theme="dark"] .status-row strong,:root[data-theme="dark"] .doc-info strong,:root[data-theme="dark"] .answer-text{color:var(--text-2)}
+:root[data-theme="dark"] .dropzone,:root[data-theme="dark"] .question-row input,:root[data-theme="dark"] .chat-controls select,:root[data-theme="dark"] .bubble.assistant,:root[data-theme="dark"] .citation,:root[data-theme="dark"] .code-block,:root[data-theme="dark"] .result-table th{background:var(--surface-2);color:var(--ink);border-color:var(--line)}
+:root[data-theme="dark"] .history-item,:root[data-theme="dark"] .result-table th,:root[data-theme="dark"] .result-table td,:root[data-theme="dark"] .timeline,:root[data-theme="dark"] .reasoning,:root[data-theme="dark"] .answer-block,:root[data-theme="dark"] .completed,:root[data-theme="dark"] .result-meta,:root[data-theme="dark"] .upload-queue li,:root[data-theme="dark"] .topbar,:root[data-theme="dark"] footer{border-color:var(--line)}
+:root[data-theme="dark"] .history-item.selected,:root[data-theme="dark"] .history-item:hover,:root[data-theme="dark"] .history-row:hover,:root[data-theme="dark"] .history-row.selected,:root[data-theme="dark"] .status-button:hover,:root[data-theme="dark"] .theme-button:hover,:root[data-theme="dark"] .ghost-button:hover:not(:disabled),:root[data-theme="dark"] .source-badge:hover,:root[data-theme="dark"] .icon-button:hover:not(:disabled){background:var(--surface-2)}
+:root[data-theme="dark"] .entity-chip{background:var(--surface-2);border-color:var(--line);color:var(--text-2)}
+:root[data-theme="dark"] .doc-chip.on{background:#22331f;border-color:#3d5a2f;color:var(--ink)}
+:root[data-theme="dark"] .md-code{background:#26332d;color:var(--ink)}
+:root[data-theme="dark"] .md-cite{background:#2a3d22;color:#b9e08b}
+:root[data-theme="dark"] .ask-error,:root[data-theme="dark"] .error-state{background:#2a1b17;border-color:#5a3328;color:#f0b8a6}
+:root[data-theme="dark"] .error-state strong{color:#f0b8a6}
+:root[data-theme="dark"] .scope-toggle button.active,:root[data-theme="dark"] .submit,:root[data-theme="dark"] .ask-button{background:var(--deep);color:#fff}
+:root[data-theme="dark"] .brand,:root[data-theme="dark"] .status-button,:root[data-theme="dark"] .theme-button,:root[data-theme="dark"] .local-badge{color:var(--text-2)}
+:root[data-theme="dark"] .dropzone.dragging{background:#22331f;border-color:#6d934d}
