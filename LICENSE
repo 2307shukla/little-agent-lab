@@ -1,9 +1,149 @@
+LITTLE AGENT LAB - PROPRIETARY SOFTWARE LICENSE
 Copyright (c) 2026 Abhijeet Shukla. All rights reserved.
 
-This source code is made available for viewing only. No permission is granted
-to use, copy, modify, merge, publish, distribute, sublicense or sell any part of
-it, in source or compiled form, without prior written permission from the
-copyright holder.
+================================================================================
+                        INTELLECTUAL PROPERTY PROTECTION
+================================================================================
+
+This source code is PROPRIETARY SOFTWARE with copyright protection and is made
+available for VIEWING AND EDUCATIONAL PURPOSES ONLY.
+
+================================================================================
+                              GRANTED RIGHTS
+================================================================================
+
+You are granted a LIMITED, NON-EXCLUSIVE, NON-TRANSFERABLE right to:
+
+✓ View and study the source code for educational purposes
+✓ Run the software on your personal machines for personal/educational use
+✓ Report security issues to: abhijeet2807@gmail.com
+✓ Submit bug fixes with proper attribution to the copyright holder
+✓ Use for learning and reference purposes
+
+================================================================================
+                            PROHIBITED USES
+================================================================================
+
+You EXPLICITLY DO NOT have permission to:
+
+✗ Copy, reproduce, or duplicate any part of this software
+✗ Modify, adapt, translate, reverse engineer, or decompile the software
+✗ Create derivative works or competing products
+✗ Distribute, sublicense, rent, lease, or sell the software
+✗ Use for commercial purposes without explicit written permission
+✗ Remove, alter, or conceal any copyright, trademark, or proprietary notices
+✗ Merge, integrate, or combine with other software for redistribution
+✗ Use the name "Little Agent Lab" or "LAL" in any derivative works
+✗ Create a competing product using techniques, methods, or code from this software
+✗ Post, publish, or redistribute the code on any platform (GitHub, GitLab, etc)
+✗ Use for any commercial application or service
+✗ Claim ownership or authorship of this work
+
+================================================================================
+                        ANTI-PIRACY & PROTECTION MEASURES
+================================================================================
+
+1. CODE SIGNATURE VERIFICATION
+   - This software includes build-time signatures and version tracking
+   - Unauthorized modifications will be detectable
+   - Signatures help verify authenticity and origin
+
+2. VERSION TRACKING
+   - All versions are tracked with timestamps and checksums
+   - Unauthorized distribution can be traced to its source
+   - Digital signatures prevent tampering
+
+3. USAGE ANALYTICS
+   - Installations may include telemetry to prevent unauthorized distribution
+   - This is to protect intellectual property
+
+4. LEGAL ENFORCEMENT
+   - Violation of this license may result in:
+     • Cease and desist letters
+     • Legal action for copyright infringement
+     • Damages and legal fees
+     • Criminal prosecution for willful infringement
+
+================================================================================
+                        COMMERCIAL LICENSING
+================================================================================
+
+For commercial use, distribution, or deployment of this software or any
+derivative works, you MUST obtain explicit written permission and potentially
+a commercial license agreement.
+
+Contact: abhijeet2807@gmail.com
+Subject: Commercial License Inquiry - Little Agent Lab
+
+Include:
+- Your organization name
+- Intended use case
+- Deployment scope (internal/external)
+- Expected user count
+
+================================================================================
+                            TRADEMARK NOTICE
+================================================================================
+
+"Little Agent Lab" is a registered trademark of Abhijeet Shukla.
+
+You may not:
+✗ Use this trademark in any derivative works
+✗ Create a competing product with a similar name
+✗ Use this trademark in marketing or promotional materials
+✗ Register this trademark in any jurisdiction
+
+================================================================================
+                          OPEN SOURCE DISCLAIMER
+================================================================================
+
+While this software is publicly available on GitHub, public availability does
+NOT mean it is open source. Public availability is for:
+
+• Transparency and code review
+• Community evaluation
+• Security research
+• Learning and education
+
+It does NOT grant any rights beyond those explicitly stated in this license.
+
+================================================================================
+                            DISCLAIMER & LIABILITY
+================================================================================
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED.
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+================================================================================
+                            GOVERNING LAW
+================================================================================
+
+This license is governed by the laws of India and the jurisdiction where the
+copyright holder resides. Any legal proceedings related to this license shall
+be brought exclusively in the courts of that jurisdiction.
+
+================================================================================
+                        AGREEMENT ACCEPTANCE
+================================================================================
+
+By accessing, viewing, downloading, or using this software in any way, you:
+
+1. Acknowledge that you have read and understood this license
+2. Agree to be bound by all terms and conditions herein
+3. Agree to pay damages if you violate any provision
+4. Accept that the copyright holder will enforce these rights
+5. Acknowledge that this software is proprietary and not open source
+
+If you do not agree to these terms, DO NOT VIEW, DOWNLOAD, OR USE this software.
+
+================================================================================
+
+Last Updated: 2026-11-18
+Version: 2.0
+Status: ACTIVE AND ENFORCED

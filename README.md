@@ -382,3 +382,34 @@ docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c
 The API creates its Qdrant collection and PostgreSQL tables on startup for this starter. Add Alembic migrations before evolving the schema. Older completed documents are indexed automatically the first time you ask a question about them.
 
 PDF uploads are kept in `data/uploads/`, which is ignored by Git. Back up that folder along with your database if you need to preserve uploaded documents.
+
+## License & Intellectual Property
+
+**Copyright © 2026 Abhijeet Shukla. All Rights Reserved.**
+
+This software is **PROPRIETARY** with comprehensive copyright and intellectual property protection.
+
+### What You CAN Do
+✓ View and study the source code for educational purposes  
+✓ Run the software on your personal machines  
+✓ Report security issues  
+✓ Submit bug fixes with proper attribution  
+✓ Use for learning and reference  
+
+### What You CANNOT Do
+✗ Copy, modify, or create derivative works  
+✗ Distribute, sell, or use commercially without permission  
+✗ Claim ownership or remove copyright notices  
+✗ Create competing products  
+✗ Redistribute or republish the code  
+
+### Legal Notice
+- **Code Signature Verification**: Build-time signatures protect against tampering
+- **Version Tracking**: All versions are tracked to prevent unauthorized distribution
+- **Anti-Piracy Measures**: Violations may result in legal action
+- **Trademark Protection**: "Little Agent Lab" is a registered trademark
+
+### Commercial Licensing
+For commercial use or deployment, contact: **abhijeet2807@gmail.com**
+
+**See [LICENSE](LICENSE) file for full terms.**

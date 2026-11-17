@@ -1,0 +1,341 @@
+================================================================================
+                    LITTLE AGENT LAB - COPYING & LICENSE INFORMATION
+================================================================================
+
+Copyright (c) 2026 Abhijeet Shukla. All rights reserved.
+
+================================================================================
+                              TABLE OF CONTENTS
+================================================================================
+
+1. License Overview
+2. Intellectual Property Protection
+3. Permitted Uses
+4. Prohibited Uses
+5. Commercial Licensing
+6. Anti-Piracy & Code Protection
+7. Trademark Information
+8. Violation & Enforcement
+9. Contact Information
+
+================================================================================
+                            1. LICENSE OVERVIEW
+================================================================================
+
+Little Agent Lab is PROPRIETARY SOFTWARE with comprehensive intellectual
+property protection. The source code is publicly available on GitHub for
+educational and transparency purposes, but this does NOT mean it is open source.
+
+The software is distributed under a Proprietary License with All Rights
+Reserved. See the LICENSE file in the repository root for the complete
+legal text.
+
+Key Points:
+- Public availability ≠ Open source
+- Viewing is permitted; copying is not
+- Personal use only; commercial use requires permission
+- Copyright protection is enforced
+
+================================================================================
+              2. INTELLECTUAL PROPERTY PROTECTION MEASURES
+================================================================================
+
+This software includes multiple layers of intellectual property protection:
+
+A. CODE SIGNATURES
+   - Build-time signatures verify code authenticity
+   - Tampered or unauthorized copies are detectable
+   - Signatures are embedded in version metadata
+   - Digital verification prevents counterfeit distributions
+
+B. VERSION TRACKING
+   - Every release is timestamped and checksummed
+   - Unauthorized distributions can be traced
+   - Version control is centralized on GitHub
+   - Release integrity is cryptographically verified
+
+C. USAGE ANALYTICS
+   - Installations may include non-invasive telemetry
+   - Purpose: Detect and prevent unauthorized distribution
+   - Data is used only for IP protection
+   - No personal data is collected
+
+D. LEGAL ENFORCEMENT
+   - Copyright violations are actively monitored
+   - Unauthorized distributions trigger legal action
+   - DMCA protections apply where applicable
+   - Willful infringement may result in criminal charges
+
+================================================================================
+                        3. PERMITTED USES (What You CAN Do)
+================================================================================
+
+You are explicitly permitted to:
+
+✓ VIEW THE SOURCE CODE
+  - For educational purposes
+  - For learning and understanding
+  - For security research and audits
+  - For code review and analysis
+
+✓ PERSONAL USE
+  - Run on your own machines
+  - Use for personal projects
+  - Use for educational institutions (non-commercial)
+  - Run your own local instance
+
+✓ CONTRIBUTION & FEEDBACK
+  - Report bugs and security issues
+  - Submit patches for bug fixes
+  - Provide feature suggestions
+  - All contributions require attribution
+
+✓ LEARNING & REFERENCE
+  - Study the codebase
+  - Learn from implementation
+  - Use as reference for your own projects
+  - Educational use is permitted
+
+================================================================================
+                      4. PROHIBITED USES (What You CANNOT Do)
+================================================================================
+
+You are EXPLICITLY PROHIBITED from:
+
+✗ COPYING & REPRODUCTION
+  - Do not copy or clone the entire codebase
+  - Do not reproduce substantial portions
+  - Do not create local copies for distribution
+  - Do not download for sharing with others
+
+✗ MODIFICATION & DERIVATIVE WORKS
+  - Do not modify the source code
+  - Do not create derivative versions
+  - Do not adapt or alter the software
+  - Do not create competing products
+
+✗ DISTRIBUTION
+  - Do not distribute the software
+  - Do not share copies with others
+  - Do not republish on other platforms
+  - Do not create mirror repositories
+
+✗ COMMERCIAL USE
+  - Do not use for commercial purposes
+  - Do not deploy in commercial applications
+  - Do not sell or license the software
+  - Do not use for revenue-generating services
+
+✗ REMOVAL OF NOTICES
+  - Do not remove copyright notices
+  - Do not remove trademark notices
+  - Do not remove license information
+  - Do not modify attribution
+
+✗ UNAUTHORIZED PUBLICATION
+  - Do not fork on GitHub without permission
+  - Do not publish as your own work
+  - Do not create competing products
+  - Do not use the name in derivative works
+
+================================================================================
+                      5. COMMERCIAL LICENSING
+================================================================================
+
+If you wish to use Little Agent Lab for ANY commercial purpose, you must
+obtain explicit written permission and a commercial license agreement.
+
+COMMERCIAL USE INCLUDES (but is not limited to):
+
+• Deploying in a commercial application
+• Using in a business setting
+• Offering as a service to customers
+• Integrating into a commercial product
+• Using to generate revenue
+• Using in a for-profit organization
+• Sublicensing or redistribution
+• Creating a competing product
+
+HOW TO REQUEST COMMERCIAL LICENSE:
+
+1. Contact the copyright holder
+   Email: abhijeet2807@gmail.com
+   Subject: "Commercial License Inquiry - Little Agent Lab"
+
+2. Provide information about:
+   - Your organization name and type
+   - Intended use case and purpose
+   - Deployment scope (internal/external)
+   - Expected number of users/instances
+   - Revenue model (if applicable)
+   - Timeline for deployment
+
+3. Terms will be negotiated based on:
+   - Scope of use
+   - Scale of deployment
+   - Revenue potential
+   - Market segment
+   - Duration of license
+
+4. License agreement will specify:
+   - Permitted uses
+   - Deployment limitations
+   - Sublicensing rights
+   - Support & maintenance
+   - Fees and payment terms
+
+================================================================================
+                    6. ANTI-PIRACY & CODE PROTECTION
+================================================================================
+
+This software includes sophisticated anti-piracy measures to prevent
+unauthorized distribution and protect intellectual property:
+
+A. DIGITAL SIGNATURES
+   Every release contains cryptographic signatures that verify:
+   - Code authenticity
+   - Release integrity
+   - Origin verification
+   - Tamper detection
+
+B. VERSION VERIFICATION
+   The software can verify:
+   - Whether it's an official release
+   - Whether it has been modified
+   - Whether it's authorized
+   - Origin of the installation
+
+C. DISTRIBUTION TRACKING
+   Unauthorized distributions can be identified through:
+   - Build signatures
+   - Release metadata
+   - Usage patterns
+   - Version mismatches
+
+D. ENFORCEMENT MECHANISMS
+   Violations trigger:
+   - Cease & desist notices
+   - Copyright infringement claims
+   - DMCA takedown notices
+   - Legal action and damages
+   - Criminal prosecution for willful infringement
+
+================================================================================
+                      7. TRADEMARK INFORMATION
+================================================================================
+
+"Little Agent Lab" and related logos/names are REGISTERED TRADEMARKS of
+Abhijeet Shukla.
+
+You may NOT:
+
+✗ Use "Little Agent Lab" in any derivative works
+✗ Create a product with a similar name
+✗ Use the trademark in marketing materials
+✗ Register the trademark in any jurisdiction
+✗ Create a competing product using the name
+✗ Use the name to create confusion
+
+You MAY:
+
+✓ Refer to "Little Agent Lab" when accurately describing the original software
+✓ Mention the name in documentation
+✓ Use the name in non-commercial educational contexts
+✓ Reference the software by name in discussions
+
+================================================================================
+                    8. VIOLATION & ENFORCEMENT
+================================================================================
+
+WHAT CONSTITUTES A VIOLATION:
+
+• Distributing copies without authorization
+• Creating and sharing modified versions
+• Using commercially without permission
+• Removing copyright or trademark notices
+• Creating a competing product from this code
+• Republishing the code on other platforms
+• Sublicensing without permission
+• Using the trademark inappropriately
+
+CONSEQUENCES OF VIOLATION:
+
+CIVIL LIABILITY:
+  • Copyright infringement damages
+  • Trademark infringement damages
+  • Account for profits from unauthorized use
+  • Injunctive relief
+  • Attorney's fees and costs
+  • Statutory damages up to $150,000 per work
+
+CRIMINAL LIABILITY (for willful infringement):
+  • Criminal fines up to $250,000
+  • Imprisonment up to 5 years
+  • Seizure of illegal copies
+  • Destruction of infringing materials
+  • Additional civil damages
+
+AUTOMATED ENFORCEMENT:
+  • DMCA takedown notices on GitHub
+  • Account suspension for repeat violations
+  • Legal action by rights holder
+  • Cease & desist notices
+  • Cooperation with law enforcement
+
+================================================================================
+                      9. CONTACT INFORMATION
+================================================================================
+
+For inquiries, permissions, or violations:
+
+PRIMARY CONTACT:
+Name: Abhijeet Shukla
+Email: abhijeet2807@gmail.com
+Subject: Specify your inquiry type
+
+INQUIRY TYPES:
+
+[COMMERCIAL LICENSE]
+  "Commercial License Inquiry - Little Agent Lab"
+  Include: Organization, use case, scale, timeline
+
+[PERMISSION REQUEST]
+  "Permission Request - Little Agent Lab"
+  Include: Specific use case and details
+
+[SECURITY ISSUE]
+  "Security Vulnerability - Little Agent Lab"
+  Include: Severity, description, reproduction steps
+
+[COPYRIGHT VIOLATION REPORT]
+  "Copyright Violation Report - Little Agent Lab"
+  Include: URL, details, evidence of infringement
+
+[TRADEMARK ISSUE]
+  "Trademark Issue - Little Agent Lab"
+  Include: Specific details of misuse
+
+================================================================================
+                            LEGAL NOTICE
+================================================================================
+
+This software is provided "AS IS" without warranty of any kind, express or
+implied. The copyright holder is not liable for any damages, losses, or
+liabilities arising from use or misuse of this software.
+
+By accessing, viewing, or using this software, you agree to be bound by all
+terms and conditions in the LICENSE file and this COPYING file.
+
+Failure to comply with these terms constitutes copyright infringement and
+trademark violation, subject to legal remedies and damages.
+
+The copyright holder reserves the right to enforce all intellectual property
+rights to the fullest extent permitted by law.
+
+================================================================================
+
+Last Updated: 2026-11-18
+This document is part of Little Agent Lab's intellectual property protection
+strategy and is legally binding for all users.
+
+================================================================================
