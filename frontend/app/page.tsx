@@ -190,13 +190,29 @@ export default function Home() {
         lines.push("");
       }
     }
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
+    const name = `${title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${new Date().toISOString().slice(0, 10)}.md`;
+    const text = lines.join("\n");
+    const touch = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+    if (touch && typeof navigator.share === "function" && typeof File !== "undefined") {
+      const shared = new File([text], name, { type: "text/markdown" });
+      if (navigator.canShare?.({ files: [shared] })) {
+        navigator.share({ files: [shared], title }).catch(() => downloadText(name, text));
+        return;
+      }
+    }
+    downloadText(name, text);
+  }
+
+  function downloadText(name: string, text: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${new Date().toISOString().slice(0, 10)}.md`;
+    link.download = name;
+    link.style.display = "none";
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
   const [datasets, setDatasets] = useState<DatasetRow[]>([]);
   const [dataset, setDataset] = useState<DatasetDetail | null>(null);
@@ -794,6 +810,8 @@ export default function Home() {
     setMessages([]);
     setSessionId(null);
     setAskError("");
+    setChatListOpen(false);
+    window.setTimeout(() => document.getElementById("document-question")?.focus(), 0);
   }
 
   function switchScope(scope: ChatScope) {
@@ -946,8 +964,8 @@ export default function Home() {
               </div>
             </div>
             <div className="chat-controls">
-              <button className="ghost-button" type="button" onClick={exportChat} disabled={asking || messages.length === 0} title="Download this chat as Markdown">⤓ Export</button>
-              <button className="ghost-button" type="button" onClick={() => { newChat(); setChatListOpen(false); }} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
+              <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"}>⤓ Export</button>
+              <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"}>+ New chat</button>
             </div>
           </div>
           <div className={`chat-layout ${chatListOpen ? "list-open" : ""}`}>
