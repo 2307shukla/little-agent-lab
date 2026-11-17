@@ -144,3 +144,39 @@ class Memory(Base):
     text: Mapped[str] = mapped_column(Text)
     session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # the chat it came from
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DocumentCollection(Base):
+    """A user-created group of documents for organization."""
+    __tablename__ = "document_collections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class DocumentTag(Base):
+    """A tag label that can be attached to documents."""
+    __tablename__ = "document_tags"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(50), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DocumentCollectionMember(Base):
+    """Junction table: documents in collections."""
+    __tablename__ = "document_collection_members"
+
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    collection_id: Mapped[int] = mapped_column(ForeignKey("document_collections.id", ondelete="CASCADE"), primary_key=True)
+
+
+class DocumentTagMember(Base):
+    """Junction table: tags on documents."""
+    __tablename__ = "document_tag_members"
+
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    tag_id: Mapped[int] = mapped_column(ForeignKey("document_tags.id", ondelete="CASCADE"), primary_key=True)

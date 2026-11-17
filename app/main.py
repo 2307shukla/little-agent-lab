@@ -426,6 +426,237 @@ def delete_document(document_id: int, db: Session = Depends(get_db)):
         pass  # already gone; the database no longer refers to it
     return Response(status_code=204)
 
+
+# Document Collections and Tags
+
+@app.get("/collections")
+def list_collections(db: Session = Depends(get_db)):
+    collections = db.query(models.DocumentCollection).order_by(models.DocumentCollection.name).all()
+    result = []
+    for col in collections:
+        members = db.query(models.DocumentCollectionMember).filter(
+            models.DocumentCollectionMember.collection_id == col.id
+        ).count()
+        result.append({
+            "id": col.id,
+            "name": col.name,
+            "description": col.description,
+            "document_count": members,
+            "created_at": col.created_at,
+            "updated_at": col.updated_at,
+        })
+    return result
+
+
+class CreateCollectionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str | None = Field(None, max_length=500)
+
+
+@app.post("/collections", status_code=201)
+def create_collection(request: CreateCollectionRequest, db: Session = Depends(get_db)):
+    collection = models.DocumentCollection(name=request.name, description=request.description)
+    db.add(collection)
+    db.commit()
+    db.refresh(collection)
+    return {
+        "id": collection.id,
+        "name": collection.name,
+        "description": collection.description,
+        "document_count": 0,
+        "created_at": collection.created_at,
+        "updated_at": collection.updated_at,
+    }
+
+
+class UpdateCollectionRequest(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=100)
+    description: str | None = Field(None, max_length=500)
+
+
+@app.patch("/collections/{collection_id}")
+def update_collection(collection_id: int, request: UpdateCollectionRequest, db: Session = Depends(get_db)):
+    collection = db.get(models.DocumentCollection, collection_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    if request.name is not None:
+        collection.name = request.name
+    if request.description is not None:
+        collection.description = request.description
+    collection.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(collection)
+    members = db.query(models.DocumentCollectionMember).filter(
+        models.DocumentCollectionMember.collection_id == collection_id
+    ).count()
+    return {
+        "id": collection.id,
+        "name": collection.name,
+        "description": collection.description,
+        "document_count": members,
+        "created_at": collection.created_at,
+        "updated_at": collection.updated_at,
+    }
+
+
+@app.delete("/collections/{collection_id}", status_code=204)
+def delete_collection(collection_id: int, db: Session = Depends(get_db)):
+    collection = db.get(models.DocumentCollection, collection_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    db.delete(collection)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/collections/{collection_id}/documents")
+def get_collection_documents(collection_id: int, db: Session = Depends(get_db)):
+    collection = db.get(models.DocumentCollection, collection_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    members = db.query(models.DocumentCollectionMember).filter(
+        models.DocumentCollectionMember.collection_id == collection_id
+    ).all()
+    document_ids = [m.document_id for m in members]
+    if not document_ids:
+        return []
+    documents = db.query(models.Document).filter(models.Document.id.in_(document_ids)).all()
+    return [format_document(doc) for doc in documents]
+
+
+class CollectionMemberRequest(BaseModel):
+    document_id: int
+
+
+@app.post("/collections/{collection_id}/documents/{document_id}", status_code=204)
+def add_to_collection(collection_id: int, document_id: int, db: Session = Depends(get_db)):
+    collection = db.get(models.DocumentCollection, collection_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    doc = db.get(models.Document, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    existing = db.query(models.DocumentCollectionMember).filter(
+        models.DocumentCollectionMember.collection_id == collection_id,
+        models.DocumentCollectionMember.document_id == document_id,
+    ).first()
+    if existing is None:
+        member = models.DocumentCollectionMember(collection_id=collection_id, document_id=document_id)
+        db.add(member)
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.delete("/collections/{collection_id}/documents/{document_id}", status_code=204)
+def remove_from_collection(collection_id: int, document_id: int, db: Session = Depends(get_db)):
+    db.query(models.DocumentCollectionMember).filter(
+        models.DocumentCollectionMember.collection_id == collection_id,
+        models.DocumentCollectionMember.document_id == document_id,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return Response(status_code=204)
+
+
+# Document Tags
+
+@app.get("/tags")
+def list_tags(db: Session = Depends(get_db)):
+    tags = db.query(models.DocumentTag).order_by(models.DocumentTag.name).all()
+    result = []
+    for tag in tags:
+        members = db.query(models.DocumentTagMember).filter(
+            models.DocumentTagMember.tag_id == tag.id
+        ).count()
+        result.append({
+            "id": tag.id,
+            "name": tag.name,
+            "document_count": members,
+            "created_at": tag.created_at,
+        })
+    return result
+
+
+class CreateTagRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+
+
+@app.post("/tags", status_code=201)
+def create_tag(request: CreateTagRequest, db: Session = Depends(get_db)):
+    tag = db.query(models.DocumentTag).filter(models.DocumentTag.name == request.name).first()
+    if tag is not None:
+        # Tag already exists, just return it
+        members = db.query(models.DocumentTagMember).filter(
+            models.DocumentTagMember.tag_id == tag.id
+        ).count()
+        return {
+            "id": tag.id,
+            "name": tag.name,
+            "document_count": members,
+            "created_at": tag.created_at,
+        }
+    tag = models.DocumentTag(name=request.name)
+    db.add(tag)
+    db.commit()
+    db.refresh(tag)
+    return {
+        "id": tag.id,
+        "name": tag.name,
+        "document_count": 0,
+        "created_at": tag.created_at,
+    }
+
+
+@app.delete("/tags/{tag_id}", status_code=204)
+def delete_tag(tag_id: int, db: Session = Depends(get_db)):
+    tag = db.get(models.DocumentTag, tag_id)
+    if tag is None:
+        raise HTTPException(status_code=404, detail="Tag not found")
+    db.delete(tag)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/documents/{document_id}/tags/{tag_id}", status_code=204)
+def add_tag_to_document(document_id: int, tag_id: int, db: Session = Depends(get_db)):
+    doc = db.get(models.Document, document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    tag = db.get(models.DocumentTag, tag_id)
+    if tag is None:
+        raise HTTPException(status_code=404, detail="Tag not found")
+    existing = db.query(models.DocumentTagMember).filter(
+        models.DocumentTagMember.document_id == document_id,
+        models.DocumentTagMember.tag_id == tag_id,
+    ).first()
+    if existing is None:
+        member = models.DocumentTagMember(document_id=document_id, tag_id=tag_id)
+        db.add(member)
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.delete("/documents/{document_id}/tags/{tag_id}", status_code=204)
+def remove_tag_from_document(document_id: int, tag_id: int, db: Session = Depends(get_db)):
+    db.query(models.DocumentTagMember).filter(
+        models.DocumentTagMember.document_id == document_id,
+        models.DocumentTagMember.tag_id == tag_id,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return Response(status_code=204)
+
+
+def format_document(doc: models.Document) -> dict:
+    """Helper to format a document as returned by list_documents."""
+    result = {"document_id": doc.id, "filename": doc.filename, "status": doc.status, "created_at": doc.created_at}
+    if doc.processed_at:
+        result["processed_at"] = doc.processed_at
+    if doc.summary:
+        result["summary"] = doc.summary
+    if doc.error:
+        result["error"] = doc.error
+    return result
+
+
 @app.post("/upload/", status_code=201)
 async def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db)):
     filename = (file.filename or "document.pdf").replace("\\", "/").split("/")[-1]
