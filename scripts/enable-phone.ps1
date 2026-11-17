@@ -91,8 +91,16 @@ $hash = (docker run --rm -e LAL_PW $caddyImage sh -c 'caddy hash-password --plai
 Remove-Item Env:\LAL_PW
 if ($LASTEXITCODE -ne 0 -or $hash -notmatch '^\$2[aby]\$') { throw "Could not create the password hash with Caddy." }
 Set-Setting "LAN_PASSWORD_HASH" "'$hash'"
+# Key that signs the login cookie (kept across runs so you stay signed in).
+if ((Get-Setting "AUTH_SECRET").Length -lt 32) {
+    $secretBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($secretBytes)
+    Set-Setting "AUTH_SECRET" (-join ($secretBytes | ForEach-Object { $_.ToString("x2") }))
+}
 [System.IO.File]::WriteAllLines($envPath, $lines, $utf8NoBom)
 
+# The API checks the login, so it needs the new settings too.
+docker compose --profile phone up -d api gateway | Out-Host
 docker compose --profile phone up -d --force-recreate gateway | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "The gateway did not start. Run: docker compose --profile phone logs gateway" }
 
@@ -111,7 +119,7 @@ $ErrorActionPreference = "Stop"
 $url = "https://${lanHost}:8443"
 Write-Host ""
 Write-Host "Phone access is on: $url" -ForegroundColor Green
-Write-Host "  Login: user '$(Get-Setting 'LAN_USER')', password = LAN_PASSWORD in .env$(if ($newPassword) { ' (newly generated)' })"
+Write-Host "  Sign in on the login page: user '$(Get-Setting 'LAN_USER')', password = LAN_PASSWORD in .env$(if ($newPassword) { ' (newly generated)' })"
 if (Test-Path $certPath) { Write-Host "  Certificate: $certPath (install on the phone to remove the warning)" }
 if (-not $LocalOnly) {
     $rule = Get-NetFirewallRule -DisplayName "Little Agent Lab (phone)" -ErrorAction SilentlyContinue

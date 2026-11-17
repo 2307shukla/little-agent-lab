@@ -3,6 +3,11 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [Unreleased]
+
+### Changed
+- **Phone login page** instead of the browser's password pop-up: a mobile sign-in screen that password managers can fill, **Stay signed in for 30 days**, and **Sign out of this phone** in the status panel. Sessions are signed HttpOnly cookies checked by the API for every gateway request; failed sign-ins are rate limited; changing the password signs every phone out. An expired session goes back to the login page.
+
 ## [1.1.0] - 2026-11-17
 
 Chat-first: talk to your local model like a messaging app, on your PC or your phone.

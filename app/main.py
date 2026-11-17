@@ -12,9 +12,9 @@ from datetime import datetime, timedelta, timezone
 import requests
 import pymupdf
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
@@ -23,7 +23,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
+from . import auth, datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -195,6 +195,50 @@ def get_db():
         yield db
     finally:
         db.close()
+
+# --- Phone login (used by the HTTPS gateway) -------------------------------------------
+
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+@app.get("/auth/check")
+def auth_check(request: Request):
+    """Asked by the gateway before each request from the network: 200 = let it through."""
+    if auth.valid_token(request.cookies.get(auth.COOKIE)):
+        return Response(status_code=200, headers=NO_STORE)
+    method = request.headers.get("x-forwarded-method", request.method)
+    uri = request.headers.get("x-forwarded-uri", "/")
+    if auth.wants_page(method, uri, request.headers.get("accept", "")):
+        return RedirectResponse(auth.login_redirect(uri), status_code=302, headers=NO_STORE)
+    return JSONResponse({"detail": "Sign in required"}, status_code=401, headers=NO_STORE)
+
+
+@app.get("/auth/login", response_class=HTMLResponse)
+def login_form(next: str = "/"):
+    return HTMLResponse(auth.login_page(next_url=next), headers=NO_STORE)
+
+
+@app.post("/auth/login")
+def login_submit(user: str = Form(""), password: str = Form(""), remember: str = Form(""), next: str = Form("/")):
+    if auth.too_many_failures():
+        return HTMLResponse(auth.login_page("Too many failed attempts. Wait a minute and try again.", next, user),
+                            status_code=429, headers={**NO_STORE, "Retry-After": "60"})
+    if not auth.check_password(user, password):
+        auth.record_failure()
+        return HTMLResponse(auth.login_page("Wrong user name or password.", next, user), status_code=401, headers=NO_STORE)
+    token, lifetime = auth.make_token(remember == "1")
+    response = RedirectResponse(auth.safe_next(next), status_code=303, headers=NO_STORE)
+    response.set_cookie(auth.COOKIE, token, max_age=lifetime if remember == "1" else None,
+                        httponly=True, secure=True, samesite="lax", path="/")
+    return response
+
+
+@app.api_route("/auth/logout", methods=["GET", "POST"])
+def logout():
+    response = RedirectResponse("/login", status_code=303, headers=NO_STORE)
+    response.delete_cookie(auth.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    return response
+
 
 @app.get("/health")
 def health():

@@ -1,5 +1,7 @@
 # HTTPS gateway for using the app from a phone on your home Wi-Fi (compose profile "phone").
-# One address serves the web app and, under /api, the API. Everything needs the login.
+# One address serves the web app and, under /api, the API. Everything except the login page
+# and the app's public files (icons, manifest, service worker) needs a signed-in session:
+# the API checks the session cookie (/auth/check) before each request.
 # The certificate comes from Caddy's own local certificate authority: install
 # certs\little-agent-lab-root.crt on the phone once, or accept the browser warning.
 {
@@ -14,13 +16,6 @@
 {$LAN_HOST:localhost}:8443 {
 	tls internal
 
-	# Phones fetch the app manifest, icons and service worker without the login, so these
-	# public, non-private files are served without it. Everything else needs the password.
-	@protected not path /manifest.webmanifest /sw.js /icon-192.png /icon-512.png /icon-maskable-512.png /apple-touch-icon.png /favicon.png
-	basic_auth @protected {
-		{$LAN_USER:lab} {$LAN_PASSWORD_HASH}
-	}
-
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
@@ -29,14 +24,36 @@
 		-Server
 	}
 
-	handle_path /api/* {
-		reverse_proxy api:8000 {
-			# Stream answers token by token (Server-Sent Events) instead of buffering.
-			flush_interval -1
+	# Public: the login page and the files a phone needs to install the app.
+	@public path /login /logout /manifest.webmanifest /sw.js /icon-192.png /icon-512.png /icon-maskable-512.png /apple-touch-icon.png /favicon.png
+	handle @public {
+		handle /login {
+			rewrite * /auth/login{query}
+			reverse_proxy api:8000
+		}
+		handle /logout {
+			rewrite * /auth/logout
+			reverse_proxy api:8000
+		}
+		handle {
+			reverse_proxy frontend:3000
 		}
 	}
 
+	# Everything else: signed-in sessions only. Pages without a session are sent to /login,
+	# API calls get 401.
 	handle {
-		reverse_proxy frontend:3000
+		forward_auth api:8000 {
+			uri /auth/check
+		}
+		handle_path /api/* {
+			reverse_proxy api:8000 {
+				# Stream answers token by token (Server-Sent Events) instead of buffering.
+				flush_interval -1
+			}
+		}
+		handle {
+			reverse_proxy frontend:3000
+		}
 	}
 }

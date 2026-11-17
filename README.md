@@ -161,7 +161,7 @@ Even then the web is used only when the documents clearly don't answer. The sign
 
 ## Use it from your phone (optional)
 
-The app normally listens only on this PC. To use it from a phone on the same Wi-Fi, an HTTPS gateway ([Caddy](https://caddyserver.com), the `gateway` service in the `phone` profile) puts a login in front of the app and the API:
+The app normally listens only on this PC. To use it from a phone on the same Wi-Fi, an HTTPS gateway ([Caddy](https://caddyserver.com), the `gateway` service in the `phone` profile) puts a login page in front of the app and the API:
 
 ```powershell
 .\scripts\enable-phone.ps1
@@ -172,11 +172,13 @@ The script finds the PC's Wi-Fi address, creates a password (`LAN_PASSWORD` in `
 1. Allow the port on **private** networks only, in an administrator PowerShell (the script prints this when the rule is missing):
    `New-NetFirewallRule -DisplayName "Little Agent Lab (phone)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private`
 2. Make sure your Wi-Fi is set to a **Private** network in Windows settings.
-3. On the phone, open the address, sign in as `lab` with the password from `.env`. To avoid the certificate warning, install `little-agent-lab-root.crt` on the phone (iOS: AirDrop or email it, install the profile, then enable it under Settings > General > About > Certificate Trust Settings; Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate).
+3. On the phone, open the address and sign in on the login page as `lab` with the password from `.env`. Keep **Stay signed in for 30 days** ticked so you aren't asked every time; your phone's password manager can save it. **Sign out of this phone** is at the bottom of the status panel (the dot in the top bar). To avoid the certificate warning, install `little-agent-lab-root.crt` on the phone (iOS: AirDrop or email it, install the profile, then enable it under Settings > General > About > Certificate Trust Settings; Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate).
 
 **Install it as an app:** once the certificate is installed on the phone (step 3), open the address in Chrome and choose **⋮ > Add to Home screen > Install** (iPhone: Safari **Share > Add to Home Screen**). It then opens full screen with its own icon. If your PC is off or out of reach, it shows a clear message instead of a browser error. Nothing private is stored on the phone: chats and documents always come from your PC.
 
-To change the password, edit `LAN_PASSWORD` in `.env` and run the script again. Turn phone access off with `.\scripts\enable-phone.ps1 -Disable`. `-LocalOnly` starts the gateway on this PC only, for testing. Through the gateway the page calls the API at `/api` on the same address, so answers still stream and voice works (browsers allow the microphone only over HTTPS). Don't forward port 8443 on your router: the gateway is meant for your home network, not the internet.
+How the login works: the gateway asks the API (`/auth/check`) before every request; a signed, HttpOnly, Secure cookie proves you signed in. The API only stores a bcrypt hash of the password (`LAN_PASSWORD_HASH`), failed sign-ins are limited to 10 a minute, and pages without a session are sent to `/login` while API calls get 401. On this PC (`http://localhost:3000`) no login is needed.
+
+To change the password, edit `LAN_PASSWORD` in `.env` and run the script again (this signs out every phone). Turn phone access off with `.\scripts\enable-phone.ps1 -Disable`. `-LocalOnly` starts the gateway on this PC only, for testing. Through the gateway the page calls the API at `/api` on the same address, so answers still stream and voice works (browsers allow the microphone only over HTTPS). Don't forward port 8443 on your router: the gateway is meant for your home network, not the internet.
 
 ## Voice
 

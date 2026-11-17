@@ -188,7 +188,14 @@ export default function Home() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    const check = () => fetch(`${API}/status`).then((r) => r.json())
+    const check = () => fetch(`${API}/status`).then((r) => {
+        // Through the phone gateway an expired session gets 401: go to the login page.
+        if (r.status === 401 && window.location.protocol === "https:") {
+          window.location.href = `/login?next=${encodeURIComponent(window.location.pathname)}`;
+          throw new Error("signed out");
+        }
+        return r.json();
+      })
       .then((s: SystemStatus) => { setSystemStatus(s); setApiDown(false); })
       .catch(() => setApiDown(true));
     void check();
@@ -1017,6 +1024,9 @@ export default function Home() {
                 : systemStatus && Object.entries(systemStatus.services).map(([name, service]) => (
                   <p className={`status-row ${service.state}`} key={name}><i /><span><strong>{SERVICE_LABELS[name] ?? name}</strong><small>{service.detail}</small></span></p>
                 ))}
+              {window.location.protocol === "https:" && (
+                <a className="sign-out" href="/logout">Sign out of this phone</a>
+              )}
             </div>
           )}
         </div>

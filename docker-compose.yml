@@ -32,6 +32,10 @@ services:
       OLLAMA_MODEL: llama3.1:8b
       OLLAMA_FAST_MODEL: llama3.2:3b
       VISION_MODEL: qwen2.5vl:3b  # Just chat photos go to this model when the chosen one can't see
+      # Phone login through the gateway (filled by scripts/enable-phone.ps1). Empty = no one can sign in.
+      LAN_USER: ${LAN_USER:-lab}
+      LAN_PASSWORD_HASH: ${LAN_PASSWORD_HASH:-}
+      AUTH_SECRET: ${AUTH_SECRET:-}
       EMBEDDING_MODEL: nomic-embed-text:latest
       QDRANT_URL: http://qdrant:6333
       CELERY_BROKER_URL: redis://redis:6379/0
@@ -214,9 +218,6 @@ services:
     depends_on: [api, frontend]
     environment:
       LAN_HOST: ${LAN_HOST:-localhost}
-      LAN_USER: ${LAN_USER:-lab}
-      # Empty means Caddy refuses to start: the gateway never runs without a password.
-      LAN_PASSWORD_HASH: ${LAN_PASSWORD_HASH:-}
     ports:
       - "${LAN_BIND:-0.0.0.0}:8443:8443"
     volumes:
