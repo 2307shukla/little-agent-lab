@@ -1282,6 +1282,8 @@ class GeneralChatRequest(BaseModel):
     edit_message_id: int | None = None
     # Look the question up on the web (local SearXNG) and cite the results.
     web: bool = False
+    # A spreadsheet pinned to the chat: the question is answered by pandas code in the sandbox.
+    dataset_id: int | None = None
 
 
 def get_setting(db: Session, key: str, default: str = "") -> str:
@@ -1467,16 +1469,21 @@ def data_history(db: Session, session: models.ChatSession | None) -> list[dict]:
     if session is None:
         return []
     rows = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id)
-            .order_by(models.ChatMessage.id.desc()).limit(datasets.HISTORY_TURNS * 2).all())
+            .order_by(models.ChatMessage.id.desc()).limit(datasets.HISTORY_TURNS * 4).all())
     turns: list[dict] = []
+    question = None
     for message in reversed(rows):
         if message.role == "user":
-            turns.append({"question": message.content, "answer": "", "result": ""})
-        elif turns:
-            saved = json.loads(message.sources_json) if message.sources_json else {}
-            analysis = saved.get("analysis") if isinstance(saved, dict) else None
-            turns[-1].update(answer=message.content, result=((analysis or {}).get("result") or {}).get("text", ""))
-    return turns
+            question = message.content
+            continue
+        saved = json.loads(message.sources_json) if message.sources_json else None
+        analysis = saved.get("analysis") if isinstance(saved, dict) else None
+        # A Just chat mixes ordinary answers in; only spreadsheet turns help the code model.
+        if question is not None and analysis is not None:
+            turns.append({"question": question, "answer": message.content, "code": analysis.get("code") or "",
+                          "result": (analysis.get("result") or {}).get("text", "")})
+        question = None
+    return turns[-datasets.HISTORY_TURNS:]
 
 
 @app.post("/chat/data")
@@ -1595,9 +1602,44 @@ def general_tokens(prepared: PreparedAnswer, stats: dict):
                                   keep_alive=keep)
 
 
+def spreadsheet_answer(request: GeneralChatRequest, http_request: Request, db: Session) -> dict:
+    """A Just chat question about the pinned spreadsheet: computed in the sandbox, saved in the chat."""
+    if request.regenerate or request.edit_message_id or request.images:
+        raise HTTPException(status_code=422, detail="Spreadsheet questions can't include photos or be regenerated or edited")
+    question = request.question.strip()
+    if len(question) < 3:
+        raise HTTPException(status_code=422, detail="Type a question about the spreadsheet")
+    dataset = db.get(models.Dataset, request.dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Spreadsheet not found")
+    session = None
+    if request.session_id:
+        session = db.get(models.ChatSession, request.session_id)
+        if session is None or session.mode != "general":
+            raise HTTPException(status_code=404, detail="Chat not found")
+    result = datasets.analyse_question(dataset, question, http_request, data_history(db, session))
+    if session is None:
+        session = models.ChatSession(document_id=None, mode="general", title=question[:80])
+        db.add(session)
+        db.commit()
+    user_message = save_message(db, session, "user", question)
+    analysis = {"code": result["code"], "result": result["result"], "attempts": result["attempts"],
+                "dataset_id": dataset.id, "filename": dataset.filename}
+    answer = models.ChatMessage(session_id=session.id, role="assistant", content=result["answer"],
+                                sources_json=json.dumps({"analysis": analysis}))
+    db.add(answer)
+    db.commit()
+    return {"session_id": session.id, "user_message_id": user_message.id, "message_id": answer.id,
+            "answer": result["answer"], "analysis": analysis}
+
+
 @app.post("/chat")
 def general_chat(request: GeneralChatRequest, http_request: Request, db: Session = Depends(get_db)):
     """Ask the local model anything, without documents. Follow-ups use session_id."""
+    if request.dataset_id is not None:
+        data = spreadsheet_answer(request, http_request, db)
+        return {**data, "question": request.question.strip(), "sources": [], "web": False, "memory_saved": None,
+                "web_error": None, "speed": None, "model": None, "switched_to_vision": False}
     root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
     prepared, stats = None, {}
     try:
@@ -1624,6 +1666,18 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
 @app.post("/chat/stream")
 def general_chat_stream(request: GeneralChatRequest, http_request: Request):
     """Server-Sent Events like the document chat: meta, token deltas, then done (or error)."""
+    if request.dataset_id is not None:
+        # Computed before streaming, so a failed analysis comes back as a normal error response.
+        with SessionLocal() as data_db:
+            data = spreadsheet_answer(request, http_request, data_db)
+
+        def data_events():
+            yield sse("meta", {"session_id": data["session_id"], "mode": "general", "user_message_id": data["user_message_id"],
+                               "sources": [], "web": False, "analysis": data["analysis"]})
+            yield sse("token", {"text": data["answer"]})
+            yield sse("done", {"message_id": data["message_id"], "session_id": data["session_id"], "speed": None})
+        return StreamingResponse(data_events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     db = SessionLocal()
     try:
         prepared = prepare_general(request, http_request, db)

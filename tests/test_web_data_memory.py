@@ -141,14 +141,41 @@ def test_spreadsheet_follow_ups_get_the_earlier_turns(client, dataset):
     sid = client.post("/chat/data", json={"dataset_id": dataset["id"], "question": "Which region earned most?"}).json()["session_id"]
     client.post("/chat/data", json={"dataset_id": dataset["id"], "question": "What was its total?", "session_id": sid})
     assert dataset["histories"][0] == []
-    assert dataset["histories"][1] == [{"question": "Which region earned most?",
-                                        "answer": "North had the most revenue.", "result": "North"}]
+    assert dataset["histories"][1] == [{"question": "Which region earned most?", "answer": "North had the most revenue.",
+                                        "code": "result = df.groupby('region').revenue.sum()", "result": "North"}]
 
 
 def test_history_goes_into_the_prompt():
-    block = datasets.history_block([{"question": f"Q{i}", "answer": "A", "result": "R"} for i in range(5)])
-    assert "Q: Q4" in block and "Q: Q2" in block and "Q: Q1" not in block
+    block = datasets.history_block([{"question": f"Q{i}", "answer": "A", "code": f"result = {i}", "result": "R"} for i in range(5)])
+    assert "Q: Q4" in block and "Q: Q2" in block and "Q: Q1" not in block and "Code: result = 4" in block
     assert datasets.history_block([]) == "" and datasets.history_block(None) == ""
+
+
+def test_just_chat_answers_from_a_pinned_spreadsheet(client, dataset):
+    body = client.post("/chat", json={"question": "Which region earned most?", "dataset_id": dataset["id"]}).json()
+    assert body["answer"] == "North had the most revenue."
+    assert body["analysis"]["filename"] == "sales.csv" and body["analysis"]["result"]["text"] == "North"
+    sid = body["session_id"]
+    assert [r["title"] for r in client.get("/chat/sessions").json()] == ["Which region earned most?"]
+    saved = client.get(f"/sessions/{sid}/messages").json()
+    assert saved[1]["analysis"]["code"].startswith("result =")
+    # an ordinary question in between is not given to the code model
+    with SessionLocal() as db:
+        db.add(models.ChatMessage(session_id=sid, role="user", content="Tell me a joke"))
+        db.add(models.ChatMessage(session_id=sid, role="assistant", content="Why did the CSV cross the road?"))
+        db.commit()
+    client.post("/chat", json={"question": "And the least?", "dataset_id": dataset["id"], "session_id": sid})
+    assert [t["question"] for t in dataset["histories"][1]] == ["Which region earned most?"]
+
+
+def test_pinned_spreadsheet_streams_and_checks(client, dataset):
+    response = client.post("/chat/stream", json={"question": "Which region earned most?", "dataset_id": dataset["id"]})
+    events = [line.split(":", 1)[1].strip() for line in response.text.splitlines() if line.startswith("event:")]
+    assert response.status_code == 200 and events == ["meta", "token", "done"]
+    assert '"filename": "sales.csv"' in response.text
+    assert client.post("/chat", json={"question": "Total?", "dataset_id": 999}).status_code == 404
+    assert client.post("/chat/stream", json={"question": "Total?", "dataset_id": 999}).status_code == 404
+    assert client.post("/chat", json={"question": "Total?", "dataset_id": dataset["id"], "regenerate": True}).status_code == 422
 
 
 def test_spreadsheet_chat_checks(client, dataset):

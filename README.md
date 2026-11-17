@@ -114,6 +114,10 @@ The menu next to **Export** picks which installed Ollama model answers this chat
 - **⚙ Instructions** (Just chat): tell the assistant about you and how to answer, e.g. "Reply in Hindi" or "I'm a Java developer, keep it short". They are added to every Just chat (`GET/PUT /settings/instructions`, up to 1,500 characters).
 - **Code** in answers is highlighted, labelled with its language and has a **Copy** button.
 
+### Spreadsheets in Just chat
+
+Attach a CSV or Excel file with **📎** in Just chat (or press **💬** next to a spreadsheet on the **▦ Data** tab) and it is pinned above the message box. While it is pinned, every question is answered the same way as on the Data tab, by pandas code run in the sandbox, and the answer shows the chart or table and the code. Follow-ups such as "which of those months was highest?" build on the earlier code. Press **×** on the pin to go back to normal chat; ordinary questions and spreadsheet answers can be mixed in one chat. API: `POST /chat` and `/chat/stream` with `dataset_id`.
+
 ### Memory
 
 Say **"Remember that I work as a Java developer"** (or "please remember: …", "keep in mind …") and the fact is saved; the answer shows **🧠 Remembered: …**. Saved facts are given to the model in every Just chat. Questions such as "remember when we…?" or "remember how to…" are not saved. **🧠 Memory** next to Instructions lists them, adds one, deletes one or forgets everything. Up to 100 are kept (the oldest goes first) and the newest 40 go into each chat. API: `GET/POST/DELETE /memories`, `DELETE /memories/{id}`.

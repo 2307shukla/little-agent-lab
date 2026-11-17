@@ -193,9 +193,10 @@ def history_block(history: list[dict] | None) -> str:
     """Earlier turns of a spreadsheet chat, so "that region" or "the same for 2025" can be resolved."""
     if not history:
         return ""
-    turns = "\n".join(f"Q: {turn['question']}\nA: {turn['answer'][:300]}\nResult: {turn['result'][:300]}"
+    turns = "\n".join(f"Q: {turn['question']}\nCode: {turn.get('code', '')[:400]}\nResult: {turn['result'][:300]}"
                       for turn in history[-HISTORY_TURNS:])
-    return ("Earlier in this chat (use it only to understand references like \"that\", \"it\" or \"the same\"):\n"
+    return ("Earlier in this chat (use it only to understand references like \"that\", \"those\" or \"the same\"; "
+            "when the question builds on an earlier result, start from that code):\n"
             f"{turns}\n\n")
 
 

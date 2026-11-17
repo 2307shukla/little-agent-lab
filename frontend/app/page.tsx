@@ -34,6 +34,7 @@ type ChatMessage = {
   web?: boolean;
   webError?: string | null;
   memorySaved?: string | null;
+  analysis?: { code?: string; result?: AnalysisResult; attempts?: number; filename?: string } | null;
   pending?: boolean;
   error?: string;
   images?: string[];   // photo URLs (data: while sending, then /chat/images/...)
@@ -97,6 +98,36 @@ const ENTITY_LABELS: Record<string, string> = {
 
 let localId = 0;
 const nextId = () => `local-${++localId}`;
+
+/** A computed spreadsheet result: chart (when it fits one) or table or value, then the code. */
+function AnalysisView({ result, code, attempts }: { result?: AnalysisResult; code?: string; attempts?: number }) {
+  let shown = null;
+  if (result?.kind === "table" && Array.isArray(result.data)) {
+    const table = (
+      <div className="result-table-wrap">
+        <table className="result-table">
+          <thead><tr>{(result.columns ?? []).map((c) => <th key={c}>{c}</th>)}</tr></thead>
+          <tbody>{result.data.slice(0, 20).map((row: any[], i: number) => <tr key={i}>{row.map((cell, j) => <td key={j}>{String(cell ?? "")}</td>)}</tr>)}</tbody>
+        </table>
+        {(result.rows ?? 0) > 20 && <p className="thread-empty">Showing 20 of {result.rows} rows.</p>}
+      </div>
+    );
+    shown = chartPoints(result.columns, result.data) ? (
+      <>
+        <ResultChart columns={result.columns} data={result.data} />
+        <details className="reasoning"><summary>Show table</summary>{table}</details>
+      </>
+    ) : table;
+  } else if (result) {
+    shown = <p className="result-value"><span className="step">RESULT</span> {result.text}</p>;
+  }
+  return (
+    <>
+      {shown}
+      {code && <details className="reasoning"><summary>Show code{attempts && attempts > 1 ? ` (fixed after ${attempts - 1} failed attempt)` : ""}</summary><pre className="code-block">{code}</pre></details>}
+    </>
+  );
+}
 
 /** Parse a fetch() body as Server-Sent Events, calling onEvent for each complete event. */
 async function readEventStream(response: Response, onEvent: (event: string, data: any) => void) {
@@ -166,6 +197,8 @@ export default function Home() {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memoryDraft, setMemoryDraft] = useState("");
   const [memoryError, setMemoryError] = useState("");
+  // A spreadsheet pinned to Just chat: questions go to the sandbox until it is unpinned.
+  const [chatSheet, setChatSheet] = useState<{ dataset_id: number; filename: string } | null>(null);
   useEffect(() => {
     try { setChatModel(localStorage.getItem(MODEL_KEY) ?? ""); } catch { /* storage may be blocked */ }
     fetch(`${API}/chat/models`).then((r) => (r.ok ? r.json() : null)).then((body) => {
@@ -341,7 +374,8 @@ export default function Home() {
     if (chosen) await uploadDatasetFile(chosen);
   }
 
-  async function uploadDatasetFile(chosen: File): Promise<string | null> {
+  /** The new spreadsheet, or an error message. */
+  async function uploadDatasetFile(chosen: File): Promise<DatasetDetail | string> {
     setDataBusy(true);
     setDataError("");
     try {
@@ -355,7 +389,7 @@ export default function Home() {
       setAnalyses([]);
       setDataSessionId(null);
       setDataSessions([]);
-      return null;
+      return payload as DatasetDetail;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not read this file.";
       setDataError(message);
@@ -551,7 +585,8 @@ export default function Home() {
     setEditing(null);
     setAskError("");
     setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources,
-      images: (row.images ?? []).map((url: string) => `${API}${url}`), serverId: row.id, feedback: row.feedback ?? null })));
+      images: (row.images ?? []).map((url: string) => `${API}${url}`), serverId: row.id, feedback: row.feedback ?? null,
+      analysis: row.analysis ?? null })));
   }, []);
 
   const loadSessions = useCallback(async (target: ChatTarget, openLatest: boolean) => {
@@ -607,8 +642,8 @@ export default function Home() {
       if (item.kind === "other") { update(item.id, { status: "error", message: "Only PDF, CSV and Excel files are supported" }); continue; }
       update(item.id, { status: "uploading" });
       if (item.kind === "sheet") {
-        const failure = await uploadDatasetFile(f);
-        update(item.id, failure ? { status: "error", message: failure } : { status: "done", message: "Added to spreadsheets" });
+        const added = await uploadDatasetFile(f);
+        update(item.id, typeof added === "string" ? { status: "error", message: added } : { status: "done", message: "Added to spreadsheets" });
         continue;
       }
       try {
@@ -757,8 +792,12 @@ export default function Home() {
         setAttachments((all) => all.map((a) => (a.id === id ? { ...a, ...patch } : a)));
       setAttachments((all) => [...all, { id, name: f.name, state: "working", note: "Uploading…" }]);
       if (isSheet(f)) {
-        const failure = await uploadDatasetFile(f);
-        set(failure ? { state: "error", note: failure } : { state: "done", note: "Added. Ask about it in the ▦ Data tab." });
+        const added = await uploadDatasetFile(f);
+        if (typeof added === "string") set({ state: "error", note: added });
+        else if (chatScopeRef.current === "general") {
+          setChatSheet({ dataset_id: added.dataset_id, filename: added.filename });
+          set({ state: "done", note: "Pinned to this chat. Ask about it below." });
+        } else set({ state: "done", note: "Added. Ask about it in the ▦ Data tab or in Just chat." });
         continue;
       }
       if (!isPdf(f)) { set({ state: "error", note: "Only PDF, CSV and Excel files can be attached." }); continue; }
@@ -924,6 +963,9 @@ export default function Home() {
     const sendingPhotos = chatScope === "general" ? photos : [];
     if (action.regenerate && (!generalChat || !sessionId)) return;
     if ((!text && !sendingPhotos.length && !action.regenerate) || asking || (chatScope === "document" && !selectedId)) return;
+    const sheet = generalChat && chatSheet && !action.regenerate && action.editId === undefined ? chatSheet : null;
+    if (sheet && sendingPhotos.length) { setAskError(`Unpin ${sheet.filename} to send photos.`); return; }
+    if (sheet && text.length < 3) { setAskError("Type a question about the spreadsheet."); return; }
     const documentId = selectedId;
     const assistantId = nextId();
     const userId = nextId();
@@ -960,7 +1002,8 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(generalChat
           ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined,
-              regenerate: action.regenerate || undefined, edit_message_id: action.editId, web: allowWeb || undefined }
+              regenerate: action.regenerate || undefined, edit_message_id: action.editId, web: allowWeb || undefined,
+              dataset_id: sheet?.dataset_id }
           : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
           : { question: text, session_id: sessionId, allow_web: allowWeb }),
@@ -968,13 +1011,14 @@ export default function Home() {
       });
       if (!response.ok || !response.body) {
         const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.detail ?? "Could not answer this question.");
+        const detail = typeof payload.detail === "string" ? payload.detail : payload.detail?.message;
+        throw new Error(detail ?? "Could not answer this question.");
       }
       await readEventStream(response, (event, data) => {
         if (event === "meta") {
           setSessionId(data.session_id);
           update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web,
-            model: data.model, switchedToVision: data.switched_to_vision, memorySaved: data.memory_saved, webError: data.web_error }));          if (data.user_message_id) {
+            model: data.model, switchedToVision: data.switched_to_vision, memorySaved: data.memory_saved, webError: data.web_error, analysis: data.analysis ?? null }));          if (data.user_message_id) {
             setMessages((all) => all.map((m) => (m.id === userId ? { ...m, serverId: data.user_message_id } : m)));
           }
         } else if (event === "thought") {
@@ -1051,12 +1095,24 @@ export default function Home() {
     const response = await fetch(`${API}/datasets/${dataset.dataset_id}`, { method: "DELETE" });
     if (!response.ok && response.status !== 404) { setDataError("Could not delete the spreadsheet."); return; }
     const remaining = datasets.filter((row) => row.dataset_id !== dataset.dataset_id);
+    if (chatSheet?.dataset_id === dataset.dataset_id) setChatSheet(null);
     setDatasets(remaining);
     setAnalyses([]);
     setDataSessionId(null);
     setDataSessions([]);
     setDataset(null);
     if (remaining.length) void openDataset(remaining[0].dataset_id);
+  }
+
+  function askSheetInChat(sheet: DatasetDetail) {
+    if (chatScopeRef.current !== "general") {
+      resetChat();
+      chatScopeRef.current = "general";
+      setChatScope("general");
+      void loadSessions("general", false);
+    } else newChat();
+    setChatSheet({ dataset_id: sheet.dataset_id, filename: sheet.filename });
+    setView("chat");
   }
 
   function newChat() {
@@ -1180,6 +1236,7 @@ export default function Home() {
   const documentChatReady = result?.status === "completed" && !!selectedId;
   const lastUserId = [...messages].reverse().find((m) => m.role === "user")?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === "assistant")?.id;
+  const lastAnswerIsAnalysis = Boolean([...messages].reverse().find((m) => m.role === "assistant")?.analysis);
   const showChat = chatScope === "general" || (chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady);
   return (
     <main className={`shell view-${view}`}>
@@ -1293,7 +1350,7 @@ export default function Home() {
             {messages.length === 0 && <p className="thread-empty">{chatScope === "general" ? "Ask anything: explanations, writing, ideas, code. The model runs on this computer and remembers the conversation. It can't see your documents here; use This document or All documents for that." : chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
             {messages.map((m) => m.role === "user" ? (
               <div className={`bubble user ${editing?.localId === m.id ? "editing" : ""}`} key={m.id}>
-                {chatScope === "general" && !asking && m.serverId && m.id === lastUserId && (
+                {chatScope === "general" && !asking && m.serverId && m.id === lastUserId && !lastAnswerIsAnalysis && (
                   <button type="button" className="edit-question" onClick={() => startEdit(m)} aria-label="Edit this question" title="Edit and resend">✎</button>
                 )}
                 {!!m.images?.length && (
@@ -1308,6 +1365,7 @@ export default function Home() {
                 {m.memorySaved && (
                   <div className="memory-note">🧠 Remembered: “{m.memorySaved}” <button type="button" onClick={() => void openMemories()}>Manage memory</button></div>
                 )}
+                {m.analysis && <div className="trace">▦ Computed from {m.analysis.filename ?? "the spreadsheet"} with pandas in the sandbox</div>}
                 {m.webError && <div className="memory-note warn">🌐 Web search didn’t work ({m.webError}), so this answer is from the model alone.</div>}
                 {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
                   <div className="trace">{m.web ? (chatScope === "general" ? "🌐 Answer uses web search results" : "🌐 Not in your documents, so this answer comes from web search") : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
@@ -1319,7 +1377,8 @@ export default function Home() {
                   </details>
                 ) : null}
                 {m.content ? <div className={`answer-text ${m.pending ? "streaming" : ""}`}><Markdown text={m.content} /></div>
-                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="typing" aria-label="Thinking"><i /><i /><i /></span><span>{chatScope === "general" ? "Thinking…" : "Finding relevant pages…"}</span></div> : null}
+                  : m.pending && !m.reasoning ? <div className="answer-loading"><span className="typing" aria-label="Thinking"><i /><i /><i /></span><span>{chatScope === "general" ? (chatSheet ? `Writing and running pandas code on ${chatSheet.filename}…` : "Thinking…") : "Finding relevant pages…"}</span></div> : null}
+                {m.analysis && !m.pending && <AnalysisView result={m.analysis.result} code={m.analysis.code} attempts={m.analysis.attempts} />}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
                 {!m.pending && (m.model || m.speed) && (
                   <span className="bubble-model">
@@ -1332,7 +1391,7 @@ export default function Home() {
                 {!m.pending && m.content && (
                   <span className="answer-actions">
                     <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
-                    {chatScope === "general" && m.id === lastAssistantId && !asking && sessionId && (
+                    {chatScope === "general" && m.id === lastAssistantId && !asking && sessionId && !m.analysis && (
                       <button type="button" className="speak-button" onClick={() => void sendQuestion("", false, { regenerate: true })} title="Answer again">↻ Regenerate</button>
                     )}
                     {m.serverId && (
@@ -1376,6 +1435,13 @@ export default function Home() {
               ))}
             </ul>
           )}
+          {chatScope === "general" && chatSheet && (
+            <div className="sheet-pin" role="status">
+              <span aria-hidden="true">▦</span>
+              <span className="sheet-pin-text"><strong>{chatSheet.filename}</strong> Questions are answered by code run on this spreadsheet.</span>
+              <button type="button" onClick={() => setChatSheet(null)} disabled={asking} aria-label={`Unpin ${chatSheet.filename}`} title="Back to normal chat">×</button>
+            </div>
+          )}
           {photos.length > 0 && (
             <div className="photo-tray" aria-label="Photos to send">
               {photos.map((src, i) => (
@@ -1396,7 +1462,7 @@ export default function Home() {
               <input ref={cameraRef} className="file-input" type="file" accept="image/*" capture="environment" onChange={(event) => void takePhoto(event)} aria-label="Take a photo" />
               <button type="button" className="attach-button" onClick={() => attachRef.current?.click()} disabled={asking} title="Attach photos, a PDF, CSV or Excel file" aria-label="Attach a file">📎</button>
               <button type="button" className="attach-button camera-button" onClick={() => cameraRef.current?.click()} disabled={asking} title="Take a photo" aria-label="Take a photo">📷</button>
-              <input id="document-question" aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? "Message the assistant…" : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
+              <input id="document-question" aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? (chatSheet ? `Ask about ${chatSheet.filename}…` : "Message the assistant…") : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
               {voiceEnabled && (
                 <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
                   {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
@@ -1631,6 +1697,7 @@ export default function Home() {
             <p className="dataset-columns">
               <span className="step">COLUMNS</span> {dataset.columns.map((c) => c.name).join(" · ")}
               <span className="row-actions inline">
+                <button type="button" className="icon-button" onClick={() => askSheetInChat(dataset)} aria-label={`Ask about ${dataset.filename} in the chat`} title="Ask in the chat">💬</button>
                 <button type="button" className="icon-button" onClick={() => void renameDataset()} aria-label={`Rename ${dataset.filename}`} title="Rename">✎</button>
                 <button type="button" className="icon-button danger" onClick={() => void deleteDataset()} aria-label={`Delete ${dataset.filename}`} title="Delete" disabled={dataBusy}>🗑</button>
               </span>
@@ -1658,24 +1725,7 @@ export default function Home() {
               ) : (
                 <div className="bubble assistant">
                   <div className="answer-text"><Markdown text={a.answer ?? ""} /></div>
-                  {a.result?.kind === "table" && Array.isArray(a.result.data) ? (() => {
-                    const table = (
-                      <div className="result-table-wrap">
-                        <table className="result-table">
-                          <thead><tr>{(a.result.columns ?? []).map((c) => <th key={c}>{c}</th>)}</tr></thead>
-                          <tbody>{a.result.data.slice(0, 20).map((row: any[], i: number) => <tr key={i}>{row.map((cell, j) => <td key={j}>{String(cell ?? "")}</td>)}</tr>)}</tbody>
-                        </table>
-                        {(a.result.rows ?? 0) > 20 && <p className="thread-empty">Showing 20 of {a.result.rows} rows.</p>}
-                      </div>
-                    );
-                    return chartPoints(a.result.columns, a.result.data) ? (
-                      <>
-                        <ResultChart columns={a.result.columns} data={a.result.data} />
-                        <details className="reasoning"><summary>Show table</summary>{table}</details>
-                      </>
-                    ) : table;
-                  })() : a.result ? <p className="result-value"><span className="step">RESULT</span> {a.result.text}</p> : null}
-                  {a.code && <details className="reasoning"><summary>Show code{a.attempts && a.attempts > 1 ? ` (fixed after ${a.attempts - 1} failed attempt)` : ""}</summary><pre className="code-block">{a.code}</pre></details>}
+                  <AnalysisView result={a.result} code={a.code} attempts={a.attempts} />
                 </div>
               )}
             </div>
