@@ -101,3 +101,48 @@ def test_end_to_end_through_child_process(sales_csv):
     rejected = server.execute({"action": "run", "path": str(sales_csv), "code": "import os\nresult = 1"})
     assert rejected == {"ok": False, "error": rejected["error"], "kind": "rejected"}
     assert json.dumps(rejected)
+
+
+# --- "Run" on a chat code block (exec mode) ------------------------------------------
+
+@pytest.mark.parametrize("code", [
+    "import os\nprint(os.listdir('/'))",
+    "import sys",
+    "from json import codecs",
+    "import json\nprint(json.codecs)",
+    "import json\nprint(json.decoder)",
+    "from . import runner",
+    "import importlib",
+    "print(open('/etc/passwd').read())",
+    "class A(metaclass=type): pass",
+    "class A(object.__class__): pass",
+    "x = (1).__class__",
+    "import random\nprint(random._os)",
+    "print(__import__('os'))",
+])
+def test_exec_mode_still_blocks_escapes(code):
+    with pytest.raises(Exception):
+        runner.run_snippet(code)
+
+
+def test_exec_mode_runs_ordinary_snippets():
+    out = runner.run_snippet(
+        "from collections import Counter\nimport math, json, statistics\n"
+        "class Shape:\n    def __init__(self, r):\n        self.r = r\n    def area(self):\n        return math.pi * self.r ** 2\n"
+        "class Circle(Shape):\n    pass\n"
+        "print(round(Circle(2).area(), 2))\nprint(json.dumps(Counter('banana').most_common(1)))\n"
+        "print(statistics.mean([1, 2, 3]))\nresult = sorted({3, 1, 2})"
+    )
+    assert out["stdout"].splitlines() == ["12.57", '[["a", 3]]', "2"]
+    assert out["result"]["text"] == "[1, 2, 3]"
+    assert "result" not in runner.run_snippet("print('hi')")
+    assert runner.run_snippet("import numpy as np\nprint(np.random.default_rng(1).integers(0, 1, 2).tolist())")["stdout"] == "[0, 0]\n"
+
+
+def test_exec_endpoint_needs_no_file():
+    out = server.execute({"action": "exec", "code": "for i in range(3):\n    print(i * i)"})
+    assert out == {"ok": True, "stdout": "0\n1\n4\n"}
+    bad = server.execute({"action": "exec", "code": "import socket"})
+    assert bad["ok"] is False and bad["kind"] == "rejected" and "Only these imports" in bad["error"]
+    loop = server.execute({"action": "exec", "code": "while True:\n    pass"})
+    assert loop["ok"] is False and loop["kind"] in ("timeout", "crash")

@@ -68,8 +68,13 @@ class ChatInputError(ValueError):
 
 
 def system_prompt(model: str, today: date | None = None, instructions: str = "", memories: list[str] | None = None,
-                  web: bool = False) -> str:
+                  web: bool = False, project: tuple[str, str] | None = None) -> str:
     today = today or date.today()
+    in_project = (
+        f"\n\nThis chat is part of the user's project \"{project[0]}\"."
+        + (f" Project instructions (follow them unless they conflict with being honest and safe):\n"
+           f"<project_instructions>\n{project[1].strip()}\n</project_instructions>" if project[1].strip() else "")
+    ) if project else ""
     remembered = (
         "\n\nThings the user asked you to remember (use them when relevant; if asked what you remember, list them):\n"
         + "\n".join(f"- {m}" for m in memories[-MEMORIES_IN_PROMPT:])
@@ -88,7 +93,18 @@ def system_prompt(model: str, today: date | None = None, instructions: str = "",
            if web else "In this mode you have no internet access; for current events suggest turning on web search (🌐). ")
         + "You cannot see the user's documents here; for questions about their files, suggest the document chat. "
         f"Today's date is {today.isoformat()}."
-    ) + custom + remembered
+    ) + custom + in_project + remembered
+
+
+TITLE_SYSTEM = ("Write a short title (2 to 6 words) for a chat that starts with the exchange below. "
+                "Reply with only the title: no quotes, no full stop, no prefix like 'Title:'.")
+
+
+def clean_title(raw: str) -> str | None:
+    """The model's title on one line, without quotes or a label; None if unusable."""
+    line = next((part.strip() for part in raw.strip().splitlines() if part.strip()), "")
+    line = re.sub(r"^(chat\s+)?title\s*[:\-]\s*", "", line, flags=re.I).strip(" \"'`*#.").strip()
+    return line[:60] if 2 <= len(line) and len(line.split()) <= 10 else None
 
 
 def clip(text: str) -> str:
@@ -99,13 +115,14 @@ def clip(text: str) -> str:
 
 def build_messages(question: str, history: list[tuple[str, str]], model: str = OLLAMA_MODEL,
                    images: list[str] | None = None, history_images: dict[int, list[str]] | None = None,
-                   instructions: str = "", memories: list[str] | None = None, web_results: list[dict] | None = None) -> list[dict]:
+                   instructions: str = "", memories: list[str] | None = None, web_results: list[dict] | None = None,
+                   project: tuple[str, str] | None = None) -> list[dict]:
     """history_images maps a history index to base64 photos for that (user) message; only the
     latest photo message is sent again, to keep the prompt small."""
     recent = history[-GENERAL_HISTORY_MESSAGES:]
     offset = len(history) - len(recent)
     messages = [{"role": "system", "content": system_prompt(model, instructions=instructions, memories=memories,
-                                                            web=bool(web_results))}]
+                                                            web=bool(web_results), project=project)}]
     for i, (role, content) in enumerate(recent):
         message = {"role": role, "content": clip(content)}
         if history_images and (i + offset) in history_images:

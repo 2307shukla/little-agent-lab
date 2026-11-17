@@ -8,6 +8,7 @@ code fails, the error goes back to the model once so it can fix its own mistake.
 Uploaded spreadsheets are parsed only inside the sandbox, never by the API process.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -157,7 +158,7 @@ def delete_dataset(dataset_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/datasets", status_code=201)
-async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def upload_dataset(response: Response, file: UploadFile = File(...), db: Session = Depends(get_db)):
     filename = (file.filename or "data.csv").replace("\\", "/").split("/")[-1]
     extension = os.path.splitext(filename.lower())[1]
     if extension not in EXTENSIONS:
@@ -169,6 +170,12 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
         raise HTTPException(status_code=400, detail="The file is empty")
     if EXTENSIONS[extension] == ".xlsx" and not data.startswith(b"PK"):
         raise HTTPException(status_code=400, detail="File does not look like an Excel workbook")
+    digest = hashlib.sha256(data).hexdigest()
+    for same in db.query(models.Dataset).filter(models.Dataset.sha256 == digest).all():
+        if os.path.isfile(os.path.join(DATASET_DIR, same.object_key)):
+            # The same file again: reuse it (and its chats) instead of keeping a second copy.
+            response.status_code = 200
+            return {**dataset_json(same), "reused": True}
     os.makedirs(DATASET_DIR, exist_ok=True)
     object_key = f"{uuid.uuid4().hex}{EXTENSIONS[extension]}"
     path = os.path.join(DATASET_DIR, object_key)
@@ -183,7 +190,8 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
         os.remove(path)
         raise HTTPException(status_code=422, detail=f"Could not read this file as a table: {info.get('error', 'unknown error')}")
     schema = {"columns": info["columns"], "sheets": info.get("sheets"), "preview": info.get("preview")}
-    dataset = models.Dataset(filename=filename, object_key=object_key, rows=info["rows"], schema_json=json.dumps(schema))
+    dataset = models.Dataset(filename=filename, object_key=object_key, rows=info["rows"], schema_json=json.dumps(schema),
+                             sha256=digest)
     db.add(dataset)
     db.commit()
     return dataset_json(dataset)
@@ -232,6 +240,28 @@ def explain(question: str, code: str, result: dict, parent) -> str:
     tracing.set_llm(span, OLLAMA_MODEL, messages, answer, reply)
     tracing.finish(span, output=answer)
     return answer
+
+
+class CodeRunRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=20000)
+
+
+@router.post("/code/run")
+def run_code(request: CodeRunRequest, http_request: Request):
+    """▶ Run on a Python code block in a chat answer: runs in the sandbox (no network, no files,
+    CPU/memory limits, a few safe imports). Returns what it printed and `result` if it set one."""
+    client_id = http_request.client.host if http_request.client else "unknown"
+    wait = safety.check_rate_limit(client_id)
+    if wait is not None:
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
+                            detail=f"Too many runs. Please wait {wait} seconds and try again.")
+    try:
+        outcome = sandbox_call("exec", {"code": request.code})
+    except SandboxError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"ok": bool(outcome.get("ok")), "stdout": outcome.get("stdout", ""),
+            "result": (outcome.get("result") or {}).get("text"), "error": outcome.get("error"),
+            "kind": outcome.get("kind")}
 
 
 @router.post("/datasets/{dataset_id}/ask")

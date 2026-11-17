@@ -36,6 +36,7 @@ def fresh_db():
     Base.metadata.create_all(bind=engine)
     os.makedirs(main.storage_path, exist_ok=True)
     safety.reset_store_for_tests()
+    main.AUTO_TITLES = False  # a background title call would use up FakeOllama replies; see test_titles.py
     yield
 
 

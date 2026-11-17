@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import Markdown from "./Markdown";
+import Markdown, { RunOutput } from "./Markdown";
 import ResultChart, { chartPoints } from "./ResultChart";
 
 const BUILD_API = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
@@ -46,7 +46,7 @@ type ChatMessage = {
 };
 type SendAction = { regenerate?: boolean; editId?: number };
 type ChatModel = { name: string; vision: boolean; default: boolean; size_gb: number; parameters?: string | null };
-type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null };
+type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null; project_id?: number | null };
 type ChatScope = "general" | "document" | "workspace";
 type ChatTarget = number | "workspace" | "general";
 type QueueItem = { id: string; name: string; kind: "pdf" | "sheet" | "other"; status: "waiting" | "uploading" | "queued" | "done" | "error"; message?: string };
@@ -81,6 +81,8 @@ type DatasetDetail = DatasetRow & { columns: { name: string; dtype: string }[] }
 type AnalysisResult = { kind: string; rows?: number; columns?: string[]; data: any; text: string };
 type Analysis = { id: string; question: string; answer?: string; code?: string; result?: AnalysisResult; attempts?: number; error?: string; pending?: boolean };
 type Memory = { id: number; text: string; created_at: string };
+type Project = { id: number; name: string; instructions: string; chat_count: number };
+type ProjectForm = { id?: number; name: string; instructions: string };
 type Entity = { name: string; type: string; detail?: string };
 type TimelineEvent = { date: string; event: string; page?: number | null };
 type Insights = {
@@ -98,6 +100,36 @@ const ENTITY_LABELS: Record<string, string> = {
 
 let localId = 0;
 const nextId = () => `local-${++localId}`;
+
+type Suggestion = { icon: string; title: string; hint: string; prompt: string };
+// A prompt ending in ": " is put in the message box for the user to finish; the others are sent.
+const SUGGESTIONS: Suggestion[] = [
+  { icon: "💡", title: "Explain a concept", hint: "How does HTTPS keep data safe?", prompt: "Explain how HTTPS keeps data safe, in simple terms with a short example." },
+  { icon: "🐍", title: "Write and run code", hint: "A Python function, tested with ▶ Run", prompt: "Write a short Python function that checks whether a string is a palindrome, then print a few test cases." },
+  { icon: "✍️", title: "Improve my writing", hint: "Paste text to make it clearer", prompt: "Rewrite this to sound clear and professional: " },
+  { icon: "🗓️", title: "Make a plan", hint: "A 7-day plan to learn Docker", prompt: "Give me a 7-day plan to learn Docker basics, one hour a day." },
+];
+const SHEET_SUGGESTIONS: Suggestion[] = [
+  { icon: "📏", title: "Size and columns", hint: "Rows, columns and their types", prompt: "How many rows and columns are there, and what type is each column?" },
+  { icon: "🕳️", title: "Missing values", hint: "Which columns have gaps?", prompt: "How many missing values does each column have?" },
+  { icon: "📊", title: "Totals by group", hint: "Sum a number column by a category", prompt: "Show the total of the main numeric column for each value of the first text column." },
+  { icon: "🔎", title: "Ask your own", hint: "Type a question about the data", prompt: "" },
+];
+
+function greeting(): string {
+  const hour = new Date().getHours();
+  return hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+}
+
+/** ▶ Run on a Python code block: executed in the sandbox container, never in the browser. */
+async function runCode(code: string): Promise<RunOutput> {
+  const response = await fetch(`${API}/code/run`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "Could not run this code.");
+  return payload;
+}
 
 /** A computed spreadsheet result: chart (when it fits one) or table or value, then the code. */
 function AnalysisView({ result, code, attempts }: { result?: AnalysisResult; code?: string; attempts?: number }) {
@@ -199,6 +231,13 @@ export default function Home() {
   const [memoryError, setMemoryError] = useState("");
   // A spreadsheet pinned to Just chat: questions go to the sandbox until it is unpinned.
   const [chatSheet, setChatSheet] = useState<{ dataset_id: number; filename: string } | null>(null);
+  // Projects group Just chats; the chat list and new chats follow the selected one (null = all chats).
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProject, setActiveProject] = useState<number | null>(null);
+  const activeProjectRef = useRef<number | null>(null);
+  const [projectForm, setProjectForm] = useState<ProjectForm | null>(null);
+  const [projectError, setProjectError] = useState("");
+  const [moveMenu, setMoveMenu] = useState<string | null>(null);
   useEffect(() => {
     try { setChatModel(localStorage.getItem(MODEL_KEY) ?? ""); } catch { /* storage may be blocked */ }
     fetch(`${API}/chat/models`).then((r) => (r.ok ? r.json() : null)).then((body) => {
@@ -384,11 +423,15 @@ export default function Home() {
       const response = await fetch(`${API}/datasets`, { method: "POST", body });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail ?? "Could not read this file.");
-      setDatasets((rows) => [payload, ...rows]);
-      setDataset(payload);
-      setAnalyses([]);
-      setDataSessionId(null);
-      setDataSessions([]);
+      // The same file uploaded again comes back as the existing spreadsheet ("reused"), with its chats.
+      setDatasets((rows) => [payload, ...rows.filter((row) => row.dataset_id !== payload.dataset_id)]);
+      if (payload.reused) await openDataset(payload.dataset_id);
+      else {
+        setDataset(payload);
+        setAnalyses([]);
+        setDataSessionId(null);
+        setDataSessions([]);
+      }
       return payload as DatasetDetail;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not read this file.";
@@ -599,9 +642,14 @@ export default function Home() {
     try {
       const query = chatQueryRef.current.trim();
       const base = target === "general" ? `${API}/chat/sessions` : target === "workspace" ? `${API}/workspace/sessions` : `${API}/documents/${target}/sessions`;
-      const response = await fetch(query ? `${base}?q=${encodeURIComponent(query)}` : base);
+      const params = new URLSearchParams();
+      if (query) params.set("q", query);
+      const project = activeProjectRef.current;
+      if (target === "general" && project !== null) params.set("project_id", String(project));
+      const response = await fetch(params.toString() ? `${base}?${params}` : base);
       if (!response.ok) return;
       const rows: SessionRow[] = await response.json();
+      if (target === "general" && project !== activeProjectRef.current) return; // switched project meanwhile
       if (target === "general" ? chatScopeRef.current !== "general"
         : target === "workspace" ? chatScopeRef.current !== "workspace"
         : chatScopeRef.current !== "document" || activeDocumentRef.current !== target) return;
@@ -649,7 +697,8 @@ export default function Home() {
       update(item.id, { status: "uploading" });
       if (item.kind === "sheet") {
         const added = await uploadDatasetFile(f);
-        update(item.id, typeof added === "string" ? { status: "error", message: added } : { status: "done", message: "Added to spreadsheets" });
+        update(item.id, typeof added === "string" ? { status: "error", message: added }
+          : { status: "done", message: (added as DatasetDetail & { reused?: boolean }).reused ? "Already added: using the existing copy" : "Added to spreadsheets" });
         continue;
       }
       try {
@@ -907,6 +956,78 @@ export default function Home() {
     } else setInstructionsState("error");
   }
 
+  // Keyboard: Ctrl+Shift+O new chat, Ctrl+K search chats, "/" type a message, Esc stop or close.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const typing = (event.target as HTMLElement)?.closest?.("input, textarea, select, [contenteditable]");
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.shiftKey && event.key.toLowerCase() === "o") {
+        event.preventDefault();
+        setView("chat");
+        newChat();
+      } else if (mod && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setView("chat");
+        setChatListOpen(true);
+        window.setTimeout(() => document.querySelector<HTMLInputElement>(".chat-search")?.focus(), 0);
+      } else if (event.key === "/" && !typing && !mod) {
+        event.preventDefault();
+        document.getElementById("document-question")?.focus();
+      } else if (event.key === "Escape") {
+        if (abortRef.current) abortRef.current.abort();
+        else { setInstructionsOpen(false); setMemoriesOpen(false); setProjectForm(null); setMoveMenu(null); }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  async function loadProjects() {
+    const response = await fetch(`${API}/projects`).catch(() => null);
+    if (response?.ok) setProjects(await response.json());
+  }
+
+  useEffect(() => { void loadProjects(); }, []);
+
+  function pickProject(id: number | null) {
+    activeProjectRef.current = id;
+    setActiveProject(id);
+    setMoveMenu(null);
+    newChat();
+    void loadSessions("general", true);
+  }
+
+  async function saveProject() {
+    if (!projectForm) return;
+    const body = JSON.stringify({ name: projectForm.name, instructions: projectForm.instructions });
+    const response = await fetch(projectForm.id ? `${API}/projects/${projectForm.id}` : `${API}/projects`, {
+      method: projectForm.id ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body,
+    }).catch(() => null);
+    if (!response?.ok) { setProjectError("Could not save the project. Give it a name."); return; }
+    const saved: Project = await response.json();
+    setProjectForm(null);
+    await loadProjects();
+    if (!projectForm.id) pickProject(saved.id);
+  }
+
+  async function deleteProject(project: ProjectForm) {
+    if (!project.id || !window.confirm(`Delete the project "${project.name}"? Its chats are kept, outside any project.`)) return;
+    const response = await fetch(`${API}/projects/${project.id}`, { method: "DELETE" }).catch(() => null);
+    if (!response?.ok && response?.status !== 404) { setProjectError("Could not delete the project."); return; }
+    setProjectForm(null);
+    await loadProjects();
+    pickProject(null);
+  }
+
+  async function moveChat(row: SessionRow, projectId: number | null) {
+    setMoveMenu(null);
+    const response = await fetch(`${API}/sessions/${row.session_id}/project`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project_id: projectId }),
+    }).catch(() => null);
+    if (!response?.ok) { setAskError("Could not move that chat."); return; }
+    await Promise.all([loadProjects(), loadSessions("general", false)]);
+  }
+
   async function loadMemories() {
     const response = await fetch(`${API}/memories`).catch(() => null);
     if (response?.ok) setMemories(await response.json());
@@ -970,6 +1091,7 @@ export default function Home() {
     if (action.regenerate && (!generalChat || !sessionId)) return;
     if ((!text && !sendingPhotos.length && !action.regenerate) || asking || (chatScope === "document" && !selectedId)) return;
     const sheet = generalChat && chatSheet && !action.regenerate && action.editId === undefined ? chatSheet : null;
+    const startedNew = generalChat && !sessionId;
     if (sheet && sendingPhotos.length) { setAskError(`Unpin ${sheet.filename} to send photos.`); return; }
     if (sheet && text.length < 3) { setAskError("Type a question about the spreadsheet."); return; }
     const documentId = selectedId;
@@ -1009,7 +1131,7 @@ export default function Home() {
         body: JSON.stringify(generalChat
           ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined,
               regenerate: action.regenerate || undefined, edit_message_id: action.editId, web: allowWeb || undefined,
-              dataset_id: sheet?.dataset_id }
+              dataset_id: sheet?.dataset_id, project_id: sessionId ? undefined : activeProject ?? undefined }
           : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
           : { question: text, session_id: sessionId, allow_web: allowWeb }),
@@ -1041,7 +1163,14 @@ export default function Home() {
       update((m) => { finalText = m.content.trim(); return { ...m, pending: false, content: finalText }; });
       // A spoken question gets a spoken answer.
       if (spoken && finalText) window.setTimeout(() => void speak(assistantId, finalText), 0);
-      if (generalChat) void loadSessions("general", false);
+      if (generalChat) {
+        void loadSessions("general", false);
+        // A new chat's short title is written in the background after its first answer.
+        if (startedNew) {
+          [5000, 12000].forEach((ms) => window.setTimeout(() => void loadSessions("general", false), ms));
+          if (activeProject !== null) void loadProjects();  // chat counts
+        }
+      }
       else if (workspace) void loadSessions("workspace", false);
       else if (documentId && activeDocumentRef.current === documentId) void loadSessions(documentId, false);
     } catch (cause) {
@@ -1280,7 +1409,9 @@ export default function Home() {
           <div className="panel-heading">
             <div>
               <button type="button" className="chat-list-toggle" onClick={() => setChatListOpen((open) => !open)} aria-expanded={chatListOpen} aria-label="Show past chats">☰ Chats</button>
-              <span className="step">{chatScope === "general" ? "ASK ANYTHING · RUNS ON THIS COMPUTER" : "DEEP READER · ANSWERS CITE THE PAGES"}</span>
+              <span className="step">{chatScope === "general"
+                ? (activeProject !== null ? `PROJECT · ${(projects.find((p) => p.id === activeProject)?.name ?? "").toUpperCase()}` : "ASK ANYTHING · RUNS ON THIS COMPUTER")
+                : "DEEP READER · ANSWERS CITE THE PAGES"}</span>
               <h2>{chatScope === "general" ? "Chat with the assistant" : chatScope === "workspace" ? "Ask across your documents" : `Chat with ${result?.filename ?? "this document"}`}</h2>
               <div className="scope-toggle" role="tablist" aria-label="What to search">
                 <button type="button" role="tab" aria-selected={chatScope === "general"} className={chatScope === "general" ? "active" : ""} onClick={() => switchScope("general")} disabled={asking}>Just chat</button>
@@ -1309,6 +1440,21 @@ export default function Home() {
           </div>
           <div className={`chat-layout ${chatListOpen ? "list-open" : ""}`}>
           <aside className="chat-list" aria-label="Your chats">
+            {chatScope === "general" && (
+              <div className="project-bar">
+                <select value={activeProject ?? ""} onChange={(event) => pickProject(event.target.value ? Number(event.target.value) : null)}
+                  disabled={asking} aria-label="Project" title="Show the chats of one project; new chats start in it">
+                  <option value="">All chats</option>
+                  {projects.map((p) => <option key={p.id} value={p.id}>📁 {p.name} ({p.chat_count})</option>)}
+                </select>
+                {activeProject !== null && (
+                  <button type="button" onClick={() => { const p = projects.find((x) => x.id === activeProject); if (p) { setProjectError(""); setProjectForm({ id: p.id, name: p.name, instructions: p.instructions }); } }}
+                    disabled={asking} aria-label="Edit this project" title="Edit project">⚙</button>
+                )}
+                <button type="button" onClick={() => { setProjectError(""); setProjectForm({ name: "", instructions: "" }); }} disabled={asking}
+                  aria-label="New project" title="New project">＋</button>
+              </div>
+            )}
             <input className="chat-search" type="search" value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search chats…" aria-label="Search chats" maxLength={100} />
             {sessions.length === 0 ? (
               <p className="chat-list-empty">{chatQuery.trim() ? "No chats match." : "No chats yet. Your conversations appear here."}</p>
@@ -1328,9 +1474,21 @@ export default function Home() {
                       </button>
                     )}
                     <span className="chat-actions">
+                      {chatScope === "general" && projects.length > 0 && (
+                        <button type="button" onClick={() => setMoveMenu((open) => (open === s.session_id ? null : s.session_id))} disabled={asking}
+                          aria-haspopup="menu" aria-expanded={moveMenu === s.session_id} aria-label={`Move chat ${s.title} to a project`} title="Move to project">📁</button>
+                      )}
                       <button type="button" onClick={() => startRenameChat(s)} disabled={asking} aria-label={`Rename chat ${s.title}`} title="Rename">✎</button>
                       <button type="button" onClick={() => void deleteChat(s)} disabled={asking} aria-label={`Delete chat ${s.title}`} title="Delete">×</button>
                     </span>
+                    {moveMenu === s.session_id && (
+                      <div className="move-menu" role="menu" aria-label="Move to project">
+                        {s.project_id != null && <button type="button" role="menuitem" onClick={() => void moveChat(s, null)}>No project</button>}
+                        {projects.filter((p) => p.id !== s.project_id).map((p) => (
+                          <button type="button" role="menuitem" key={p.id} onClick={() => void moveChat(s, p.id)}>📁 {p.name}</button>
+                        ))}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1353,7 +1511,33 @@ export default function Home() {
             </div>
           )}
           <div className="thread" aria-live="polite">
-            {messages.length === 0 && <p className="thread-empty">{chatScope === "general" ? "Ask anything: explanations, writing, ideas, code. The model runs on this computer and remembers the conversation. It can't see your documents here; use This document or All documents for that." : chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
+            {messages.length === 0 && chatScope === "general" && (
+              <div className="welcome">
+                <p className="welcome-greeting">{greeting()}</p>
+                <h3>What can I help with?</h3>
+                <p className="welcome-context">
+                  {chatSheet ? `Questions go to ${chatSheet.filename}: answered by code run on it.`
+                    : activeProject !== null ? `New chats here use the "${projects.find((p) => p.id === activeProject)?.name ?? "project"}" instructions.`
+                    : "Runs on this computer. Attach 📎 a PDF, spreadsheet or photo, or turn on 🌐 web search."}
+                </p>
+                <div className="welcome-cards">
+                  {(chatSheet ? SHEET_SUGGESTIONS : SUGGESTIONS).map((s) => (
+                    <button type="button" key={s.title} className="welcome-card" disabled={asking}
+                      onClick={() => {
+                        if (s.prompt && !s.prompt.endsWith(": ")) { void sendQuestion(s.prompt, false); return; }
+                        setQuestion(s.prompt);
+                        window.setTimeout(() => document.getElementById("document-question")?.focus(), 0);
+                      }}>
+                      <span className="welcome-icon" aria-hidden="true">{s.icon}</span>
+                      <strong>{s.title}</strong>
+                      <span>{s.hint}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="welcome-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> new chat · <kbd>Ctrl</kbd>+<kbd>K</kbd> search chats · <kbd>/</kbd> type · <kbd>Esc</kbd> stop</p>
+              </div>
+            )}
+            {messages.length === 0 && chatScope !== "general" && <p className="thread-empty">{chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
             {messages.map((m) => m.role === "user" ? (
               <div className={`bubble user ${editing?.localId === m.id ? "editing" : ""}`} key={m.id}>
                 {chatScope === "general" && !asking && m.serverId && m.id === lastUserId && !lastAnswerIsAnalysis && (
@@ -1382,7 +1566,7 @@ export default function Home() {
                     <p>{m.reasoning.trim()}</p>
                   </details>
                 ) : null}
-                {m.content ? <div className={`answer-text ${m.pending ? "streaming" : ""}`}><Markdown text={m.content} /></div>
+                {m.content ? <div className={`answer-text ${m.pending ? "streaming" : ""}`}><Markdown text={m.content} runCode={m.pending ? undefined : runCode} /></div>
                   : m.pending && !m.reasoning ? <div className="answer-loading"><span className="typing" aria-label="Thinking"><i /><i /><i /></span><span>{chatScope === "general" ? (chatSheet ? `Writing and running pandas code on ${chatSheet.filename}…` : "Thinking…") : "Finding relevant pages…"}</span></div> : null}
                 {m.analysis && !m.pending && <AnalysisView result={m.analysis.result} code={m.analysis.code} attempts={m.analysis.attempts} />}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
@@ -1504,6 +1688,27 @@ export default function Home() {
                   {instructionsState === "saved" && <span className="modal-ok">✓ Saved</span>}
                   <button type="button" className="ghost-button" onClick={() => setInstructionsOpen(false)}>Cancel</button>
                   <button type="button" className="ask-button" onClick={() => void saveInstructions()} disabled={instructionsState === "saving" || instructions === instructionsSaved}>Save</button>
+                </div>
+              </div>
+            </div>
+          )}
+          {projectForm && (
+            <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setProjectForm(null); }}>
+              <div className="modal" role="dialog" aria-modal="true" aria-labelledby="project-title">
+                <h3 id="project-title">{projectForm.id ? "Edit project" : "New project"}</h3>
+                <p className="modal-hint">Group related chats. The instructions are added to every chat in this project, on top of your ⚙ Instructions.</p>
+                <input className="modal-input" value={projectForm.name} maxLength={100} autoFocus placeholder="Project name, e.g. Java interview prep"
+                  aria-label="Project name" onChange={(event) => { setProjectForm({ ...projectForm, name: event.target.value }); setProjectError(""); }}
+                  onKeyDown={(event) => { if (event.key === "Enter") void saveProject(); }} />
+                <textarea value={projectForm.instructions} maxLength={3000} rows={6} aria-label="Project instructions"
+                  onChange={(event) => setProjectForm({ ...projectForm, instructions: event.target.value })}
+                  placeholder={"e.g.\n- I'm preparing for Spring Boot interviews.\n- Use Java 21 and short code examples.\n- End with one practice question."} />
+                <div className="modal-row">
+                  <span className="modal-count">{projectForm.instructions.length} / 3000</span>
+                  {projectError && <span className="modal-error">{projectError}</span>}
+                  {projectForm.id && <button type="button" className="ghost-button danger" onClick={() => void deleteProject(projectForm)}>Delete</button>}
+                  <button type="button" className="ghost-button" onClick={() => setProjectForm(null)}>Cancel</button>
+                  <button type="button" className="ask-button" onClick={() => void saveProject()} disabled={!projectForm.name.trim()}>Save</button>
                 </div>
               </div>
             </div>

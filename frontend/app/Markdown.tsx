@@ -54,9 +54,42 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function CodeBlock({ code, lang, open }: { code: string; lang: string; open: boolean }) {
+export type RunOutput = { ok: boolean; stdout?: string; result?: string | null; error?: string | null };
+type RunCode = (code: string) => Promise<RunOutput>;
+
+const EXTENSIONS: Record<string, string> = {
+  python: "py", javascript: "js", typescript: "ts", java: "java", kotlin: "kt", csharp: "cs", cpp: "cpp", c: "c",
+  go: "go", rust: "rs", php: "php", sql: "sql", bash: "sh", powershell: "ps1", json: "json", yaml: "yml",
+  xml: "html", css: "css", markdown: "md",
+};
+
+function download(code: string, language: string) {
+  const ext = EXTENSIONS[language] ?? "txt";
+  const name = language === "java" ? `${code.match(/\bclass\s+(\w+)/)?.[1] ?? "Main"}.java` : `snippet.${ext}`;
+  const url = URL.createObjectURL(new Blob([code.endsWith("\n") ? code : `${code}\n`], { type: "text/plain" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: name });
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function CodeBlock({ code, lang, open, runCode }: { code: string; lang: string; open: boolean; runCode?: RunCode }) {
   const [copied, setCopied] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [output, setOutput] = useState<RunOutput | null>(null);
   const { html, label } = highlight(code, lang);
+  const language = ALIASES[lang.toLowerCase()] ?? (lang.toLowerCase() || label.toLowerCase());
+  const runnable = Boolean(runCode) && language === "python" && !open;
+  async function run() {
+    if (!runCode) return;
+    setRunning(true);
+    try {
+      setOutput(await runCode(code));
+    } catch (cause) {
+      setOutput({ ok: false, error: cause instanceof Error ? cause.message : "Could not run this code." });
+    } finally {
+      setRunning(false);
+    }
+  }
   async function copy() {
     try {
       await navigator.clipboard.writeText(code);
@@ -76,9 +109,24 @@ function CodeBlock({ code, lang, open }: { code: string; lang: string; open: boo
     <div className="md-codeblock">
       <div className="md-codebar">
         <span>{label}{open ? " · writing…" : ""}</span>
-        <button type="button" onClick={() => void copy()} disabled={open} aria-label="Copy code">{copied ? "✓ Copied" : "⧉ Copy"}</button>
+        <span className="md-codeactions">
+          {runnable && (
+            <button type="button" onClick={() => void run()} disabled={running} aria-label="Run this code in the sandbox"
+              title="Run in the local sandbox: no internet or files, a few safe imports (math, json, re, datetime, collections…)">
+              {running ? "Running…" : "▶ Run"}
+            </button>
+          )}
+          {!open && <button type="button" onClick={() => download(code, language)} aria-label="Download code" title="Save as a file">⤓</button>}
+          <button type="button" onClick={() => void copy()} disabled={open} aria-label="Copy code">{copied ? "✓ Copied" : "⧉ Copy"}</button>
+        </span>
       </div>
       <pre><code className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></pre>
+      {output && (
+        <div className={`md-runout ${output.ok ? "" : "failed"}`} role="status">
+          <div className="md-runbar"><span>{output.ok ? "Output" : "Error"}</span><button type="button" onClick={() => setOutput(null)} aria-label="Close output">×</button></div>
+          <pre>{output.ok ? [output.stdout?.trimEnd(), output.result != null ? `result = ${output.result}` : ""].filter(Boolean).join("\n") || "(no output)" : output.error}</pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -116,7 +164,7 @@ function cells(row: string): string[] {
   return row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
 }
 
-export default function Markdown({ text }: { text: string }) {
+export default function Markdown({ text, runCode }: { text: string; runCode?: RunCode }) {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -133,7 +181,7 @@ export default function Markdown({ text }: { text: string }) {
       while (i < lines.length && !lines[i].trim().startsWith(marker)) body.push(lines[i++]);
       const closed = i < lines.length;
       if (closed) i++;
-      blocks.push(<CodeBlock key={key++} code={body.join("\n")} lang={fence[2] ?? ""} open={!closed} />);
+      blocks.push(<CodeBlock key={key++} code={body.join("\n")} lang={fence[2] ?? ""} open={!closed} runCode={runCode} />);
       continue;
     }
     if (BULLET.test(line) || NUMBERED.test(line)) {

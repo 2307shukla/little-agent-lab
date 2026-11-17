@@ -13,10 +13,12 @@ filesystem, no capabilities, unprivileged user, memory/CPU limits) is the first.
 
 import ast
 import contextlib
+import importlib
 import io
 import json
 import math
 import sys
+import types
 
 import numpy as np
 import pandas as pd
@@ -49,21 +51,37 @@ SAFE_BUILTINS = {name: __builtins__[name] if isinstance(__builtins__, dict) else
                  if (name in __builtins__ if isinstance(__builtins__, dict) else hasattr(__builtins__, name))}
 
 
+# "Run" on a code block in a chat answer (exec mode): these imports work, as flat namespaces with
+# no submodules, so e.g. json.codecs (and its open) can't be reached.
+SAFE_MODULES = {"math", "statistics", "json", "re", "datetime", "itertools", "collections", "functools", "random",
+                "string", "decimal", "fractions", "heapq", "bisect", "pandas", "numpy"}
+EXEC_BUILTINS = {"chr", "ord", "hex", "bin", "oct", "iter", "next", "slice", "repr", "frozenset", "bytes",
+                 "callable", "TypeError", "IndexError", "ZeroDivisionError", "StopIteration", "AttributeError",
+                 "RuntimeError", "ArithmeticError", "AssertionError", "NotImplementedError", "LookupError"}
+
+
 class UnsafeCode(Exception):
     pass
 
 
-def check_code(code: str) -> None:
+def check_code(code: str, exec_mode: bool = False) -> None:
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
         raise UnsafeCode(f"Syntax error on line {exc.lineno}: {exc.msg}") from exc
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            raise UnsafeCode("Imports are not allowed; pandas is available as pd and numpy as np.")
-        if isinstance(node, (ast.Global, ast.Nonlocal, ast.ClassDef, ast.AsyncFunctionDef, ast.Await,
-                             ast.AsyncFor, ast.AsyncWith)):
+            if not exec_mode:
+                raise UnsafeCode("Imports are not allowed; pandas is available as pd and numpy as np.")
+            names = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+            if (isinstance(node, ast.ImportFrom) and node.level) or any(n not in SAFE_MODULES for n in names):
+                raise UnsafeCode(f"Only these imports work here: {', '.join(sorted(SAFE_MODULES))}.")
+        banned = (ast.Global, ast.Nonlocal, ast.AsyncFunctionDef, ast.Await, ast.AsyncFor, ast.AsyncWith)
+        if isinstance(node, banned) or (isinstance(node, ast.ClassDef) and not exec_mode):
             raise UnsafeCode(f"{type(node).__name__} is not allowed.")
+        if isinstance(node, ast.ClassDef) and (node.keywords or node.decorator_list
+                                               or not all(isinstance(b, ast.Name) for b in node.bases)):
+            raise UnsafeCode("Classes here can't take keywords (like metaclass) or be decorated.")
         if isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             raise UnsafeCode(f"'{node.id}' is not allowed.")
         if isinstance(node, ast.Name) and node.id.startswith("__"):
@@ -144,11 +162,43 @@ def run(path: str, code: str) -> dict:
     return {"result": serialise(scope["result"]), "stdout": stdout.getvalue()[:MAX_OUTPUT]}
 
 
+def flat_module(name: str) -> types.SimpleNamespace:
+    """A module's public functions, classes and constants, without its submodules or private names."""
+    module = importlib.import_module(name)
+    return types.SimpleNamespace(**{key: value for key, value in vars(module).items()
+                                    if not key.startswith("_") and not isinstance(value, types.ModuleType)})
+
+
+def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level or name not in SAFE_MODULES:
+        raise ImportError(f"Only these imports work here: {', '.join(sorted(SAFE_MODULES))}.")
+    # pandas and numpy are already given whole to spreadsheet code; the attribute check covers them.
+    return {"pandas": pd, "numpy": np}.get(name) or flat_module(name)
+
+
+def run_snippet(code: str) -> dict:
+    """Run a code block from a chat answer: printed output, plus `result` if it sets one."""
+    check_code(code, exec_mode=True)
+    builtins = {**SAFE_BUILTINS, **{name: getattr(__builtins__, name, None) if not isinstance(__builtins__, dict)
+                                    else __builtins__.get(name) for name in EXEC_BUILTINS}}
+    builtins.update({"__import__": safe_import, "__build_class__": __build_class__, "__name__": "snippet"})
+    scope = {"__builtins__": builtins, "__name__": "__main__", "pd": pd, "np": np}
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        exec(compile(code, "<snippet>", "exec"), scope)  # noqa: S102 - checked above, sandboxed process
+    output = {"stdout": stdout.getvalue()[:MAX_OUTPUT]}
+    if "result" in scope:
+        output["result"] = serialise(scope["result"])
+    return output
+
+
 def main() -> None:
     job = json.loads(sys.stdin.read())
     try:
         if job["action"] == "inspect":
             output = {"ok": True, **inspect(job["path"])}
+        elif job["action"] == "exec":
+            output = {"ok": True, **run_snippet(job["code"])}
         else:
             output = {"ok": True, **run(job["path"], job["code"])}
     except UnsafeCode as exc:

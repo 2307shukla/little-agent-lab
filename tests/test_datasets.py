@@ -72,6 +72,18 @@ def test_upload_is_inspected_by_sandbox(client, sandbox, monkeypatch):
     assert client.get("/datasets").json()[0]["filename"] == "sales.csv"
 
 
+def test_the_same_file_again_is_reused(client, sandbox, monkeypatch):
+    fakes = Fakes([], [])
+    monkeypatch.setattr(datasets.requests, "post", fakes.post)
+    first = upload(client).json()
+    again = upload(client, name="sales copy.csv")
+    assert again.status_code == 200 and again.json()["reused"] is True
+    assert again.json()["dataset_id"] == first["dataset_id"] and len(client.get("/datasets").json()) == 1
+    assert len(fakes.calls) == 1 and len(os.listdir(sandbox)) == 1  # not inspected or stored twice
+    different = upload(client, data=b"region,revenue\nSouth,90\n")
+    assert different.status_code == 201 and len(client.get("/datasets").json()) == 2
+
+
 @pytest.mark.parametrize("name,data,code", [
     ("notes.pdf", b"%PDF", 400),
     ("empty.csv", b"", 400),
@@ -155,3 +167,33 @@ def test_injection_and_rate_limit_apply(client, sandbox, monkeypatch):
 def test_code_is_extracted_from_markdown():
     assert datasets.extract_code("Here you go:\n```python\nresult = 1\n```\nDone") == "result = 1"
     assert datasets.extract_code("result = df.shape[0]") == "result = df.shape[0]"
+
+
+def test_run_code_goes_to_the_sandbox_exec(client, sandbox, monkeypatch):
+    sent = []
+
+    class Reply:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.body
+
+    def post(url, json=None, timeout=None, **kwargs):
+        sent.append((url, json))
+        if "import socket" in json["code"]:
+            return Reply({"ok": False, "kind": "rejected", "error": "Only these imports work here: math."})
+        return Reply({"ok": True, "stdout": "4\n", "result": {"kind": "value", "text": "16"}})
+
+    monkeypatch.setattr(datasets.requests, "post", post)
+    body = client.post("/code/run", json={"code": "print(2 * 2)\nresult = 16"}).json()
+    assert sent[0] == ("http://sandbox:8100/exec", {"code": "print(2 * 2)\nresult = 16"})
+    assert body == {"ok": True, "stdout": "4\n", "result": "16", "error": None, "kind": None}
+    bad = client.post("/code/run", json={"code": "import socket"}).json()
+    assert bad["ok"] is False and bad["kind"] == "rejected"
+    assert client.post("/code/run", json={"code": ""}).status_code == 422

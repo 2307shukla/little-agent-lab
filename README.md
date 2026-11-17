@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.3.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.4.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -114,6 +114,18 @@ The menu next to **Export** picks which installed Ollama model answers this chat
 - **⚙ Instructions** (Just chat): tell the assistant about you and how to answer, e.g. "Reply in Hindi" or "I'm a Java developer, keep it short". They are added to every Just chat (`GET/PUT /settings/instructions`, up to 1,500 characters).
 - **Code** in answers is highlighted, labelled with its language and has a **Copy** button.
 
+### Projects
+
+A project groups related Just chats, such as "Java interview prep", and has its own instructions, which are added to every chat in it on top of your ⚙ Instructions. Pick one in the menu above the chat list (**＋** creates one, **⚙** edits or deletes it): the list then shows only its chats, and new chats start in it. **📁** on a chat moves it into or out of a project. Deleting a project keeps its chats. API: `GET/POST /projects`, `PATCH/DELETE /projects/{id}`, `PUT /sessions/{id}/project`, and `GET /chat/sessions?project_id=`.
+
+### Running code from answers
+
+Python code blocks in Just chat answers have **▶ Run**: the code runs in the same locked-down `sandbox` container as spreadsheet analysis (no network, no files, CPU, memory and time limits, the same code check), and what it prints appears under the block. It can import `math`, `statistics`, `json`, `re`, `datetime`, `itertools`, `collections`, `functools`, `random`, `string`, `decimal`, `fractions`, `heapq`, `bisect`, `numpy` and `pandas`, and may define classes. Every code block also has **⤓** to save it as a file (a Java class is saved under its class name). API: `POST /code/run` with `{"code": ...}`.
+
+### Welcome screen and shortcuts
+
+A new chat opens on suggestions (explain, write and run code, improve writing, plan; or spreadsheet questions when one is pinned). Shortcuts: **Ctrl+Shift+O** new chat, **Ctrl+K** search chats, **/** jump to the message box, **Esc** stop an answer or close a dialog.
+
 ### Spreadsheets in Just chat
 
 Attach a CSV or Excel file with **📎** in Just chat (or press **💬** next to a spreadsheet on the **▦ Data** tab) and it is pinned above the message box. While it is pinned, every question is answered the same way as on the Data tab, by pandas code run in the sandbox, and the answer shows the chart or table and the code. Follow-ups such as "which of those months was highest?" build on the earlier code. Press **×** on the pin to go back to normal chat; ordinary questions and spreadsheet answers can be mixed in one chat. API: `POST /chat` and `/chat/stream` with `dataset_id`.
@@ -128,7 +140,7 @@ The answer model is loaded when the API starts and whenever the app is opened, a
 
 ## Managing chats
 
-Past chats are listed beside the conversation, newest first, with their date and message count. **Search chats** matches chat names and the text of every message. Hover a chat to rename it (✎) or delete it (×; asks first, cannot be undone). The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}` and `DELETE /sessions/{id}`.
+Past chats are listed beside the conversation, newest first, with their date and message count. A new Just chat gets a short title from its first question and answer a few seconds after the answer (written by the answer model in the background; a chat you renamed keeps your name; turn it off with `AUTO_TITLES=false`). **Search chats** matches chat names and the text of every message. Hover a chat to rename it (✎) or delete it (×; asks first, cannot be undone). The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}` and `DELETE /sessions/{id}`.
 
 ## Chat across documents
 
@@ -150,7 +162,7 @@ Upload a `.csv` or `.xlsx` file in the **Ask a spreadsheet** panel and ask quest
 2. The code runs in the `sandbox` container against your file, and the computed result comes back as a value or table.
 3. A second short call explains the result in one to three sentences. The code is shown with every answer.
 
-If the code fails (for example a misspelt column), the error goes back to the model once so it can fix it.
+If the code fails (for example a misspelt column), the error goes back to the model once so it can fix it. Uploading the same file again (same content, any name) reuses the existing spreadsheet and its chats instead of adding a copy.
 
 **Charts:** when the result is a label and one number for 2–30 rows (say revenue by region or by month), it is drawn as a chart from the computed numbers: horizontal bars for categories, a line for dates, months and quarters (put in calendar order). Hover or use the arrow keys for exact values; the table is under **Show table**.
 
@@ -160,7 +172,7 @@ If the code fails (for example a misspelt column), the error goes back to the mo
 - **Network:** it is only on an internal Docker network, so it cannot reach the internet, Postgres, Redis or Ollama.
 - **Container lockdown:** read-only filesystem, all Linux capabilities dropped, `no-new-privileges`, non-root user, 1 GB memory, 1 CPU and 128 processes. Spreadsheets are mounted read-only, and only plain file names can be requested.
 - **Per-run limits:** each run is a fresh process with 15 s of CPU, 20 s of wall time, a 768 MB memory cap and no file writes.
-- **Code check before running:** no imports, no file, network, process or reflection functions (`open`, `eval`, `exec`, `getattr`…), no `_` attributes, no `.format()`, no pandas or numpy file I/O, and only pandas (`pd`), numpy (`np`) and a few safe built-ins.
+- **Code check before running:** no imports, no file, network, process or reflection functions (`open`, `eval`, `exec`, `getattr`…), no `_` attributes, no `.format()`, no pandas or numpy file I/O, and only pandas (`pd`), numpy (`np`) and a few safe built-ins. **▶ Run** on a chat code block uses the same check, plus a short list of standard-library imports, each given without its submodules (so `json.codecs.open` can't be reached), and classes without metaclasses or decorators.
 - **File parsing:** uploaded spreadsheets are parsed only inside the sandbox, never by the API.
 
 Sandbox tests (escape attempts, path tricks, an infinite loop and a memory bomb) run inside the sandbox image:
@@ -354,7 +366,8 @@ docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c
 - [x] Hybrid search (Qdrant vectors + BM25), multi-query, cross-encoder reranking, sentence-level compression
 - [x] Streaming chat with memory, query rewriting, a tool call and reasoning; page citations that open the PDF
 - [x] Chat with one document or across all or selected documents
-- [x] Spreadsheet analysis (CSV/XLSX) with model-written pandas code in an isolated sandbox
+- [x] Spreadsheet analysis (CSV/XLSX) with model-written pandas code in an isolated sandbox, charts, and spreadsheet chats in Just chat
+- [x] Just chat: memory, projects with their own instructions, auto-titled chats, and ▶ Run for Python code blocks
 - [x] Optional voice (Whisper + Kokoro) and optional web search (SearXNG), both off by default
 - [x] Rate limiting, a prompt-injection guardrail and a semantic answer cache (Redis)
 - [x] Observability with Arize Phoenix; evaluation sets for documents and charts

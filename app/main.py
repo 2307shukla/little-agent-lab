@@ -3,6 +3,7 @@ import io
 import json
 import re
 import os
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -25,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from . import auth, datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
-                        build_answer_messages, plan_question, speed_info, stream_chat_tokens, warm_up)
+                        build_answer_messages, ollama_chat, plan_question, speed_info, stream_chat_tokens, warm_up)
 from .database import Base, SessionLocal, engine
 from .version import VERSION
 from .retrieval import Passage, bm25_rank, reciprocal_rank_fusion
@@ -187,7 +188,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -897,7 +898,7 @@ def session_rows(sessions: list[models.ChatSession], db: Session) -> list[dict]:
                       .filter(models.ChatMessage.session_id.in_([s.id for s in sessions]))
                       .group_by(models.ChatMessage.session_id).all())
     return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
-             "message_count": counts.get(s.id, 0), "model": s.model, "mode": s.mode,
+             "message_count": counts.get(s.id, 0), "model": s.model, "mode": s.mode, "project_id": s.project_id,
              "dataset_id": json.loads(s.document_ids).get("dataset_id") if s.mode == "data" and s.document_ids else None,
              "document_ids": json.loads(s.document_ids) if s.document_ids and s.mode != "data" else None} for s in sessions]
 
@@ -930,8 +931,100 @@ def list_workspace_sessions(q: str | None = None, db: Session = Depends(get_db))
 
 
 @app.get("/chat/sessions")
-def list_general_sessions(q: str | None = None, db: Session = Depends(get_db)):
-    return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.mode == "general"), q, db)
+def list_general_sessions(q: str | None = None, project_id: int | None = None, db: Session = Depends(get_db)):
+    """Just chats, newest first; project_id limits them to one project."""
+    query = db.query(models.ChatSession).filter(models.ChatSession.mode == "general")
+    if project_id is not None:
+        query = query.filter(models.ChatSession.project_id == project_id)
+    return search_sessions(query, q, db)
+
+
+# --- Projects ----------------------------------------------------------------------
+
+MAX_PROJECT_INSTRUCTIONS = 3000
+
+
+class ProjectRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    instructions: str = Field(default="", max_length=MAX_PROJECT_INSTRUCTIONS)
+
+
+def project_json(project: models.Project, chats: int = 0) -> dict:
+    return {"id": project.id, "name": project.name, "instructions": project.instructions,
+            "chat_count": chats, "updated_at": project.updated_at}
+
+
+def project_for_new_chat(request: "GeneralChatRequest", db: Session) -> int | None:
+    if request.project_id is None:
+        return None
+    if db.get(models.Project, request.project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return request.project_id
+
+
+def clean_project(request: ProjectRequest) -> tuple[str, str]:
+    name = " ".join(request.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="The project name cannot be empty")
+    return name, request.instructions.strip()
+
+
+@app.get("/projects")
+def list_projects(db: Session = Depends(get_db)):
+    from sqlalchemy import func
+    counts = dict(db.query(models.ChatSession.project_id, func.count(models.ChatSession.id))
+                  .filter(models.ChatSession.project_id.isnot(None)).group_by(models.ChatSession.project_id).all())
+    projects = db.query(models.Project).order_by(models.Project.name).all()
+    return [project_json(p, counts.get(p.id, 0)) for p in projects]
+
+
+@app.post("/projects", status_code=201)
+def create_project(request: ProjectRequest, db: Session = Depends(get_db)):
+    name, instructions = clean_project(request)
+    project = models.Project(name=name, instructions=instructions)
+    db.add(project)
+    db.commit()
+    return project_json(project)
+
+
+@app.patch("/projects/{project_id}")
+def update_project(project_id: int, request: ProjectRequest, db: Session = Depends(get_db)):
+    project = db.get(models.Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    project.name, project.instructions = clean_project(request)
+    db.commit()
+    chats = db.query(models.ChatSession).filter(models.ChatSession.project_id == project.id).count()
+    return project_json(project, chats)
+
+
+@app.delete("/projects/{project_id}", status_code=204)
+def delete_project(project_id: int, db: Session = Depends(get_db)):
+    """The project goes; its chats are kept and become chats without a project."""
+    project = db.get(models.Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    db.query(models.ChatSession).filter(models.ChatSession.project_id == project_id).update({"project_id": None})
+    db.delete(project)
+    db.commit()
+    return Response(status_code=204)
+
+
+class SessionProjectRequest(BaseModel):
+    project_id: int | None = None
+
+
+@app.put("/sessions/{session_id}/project")
+def move_session(session_id: str, request: SessionProjectRequest, db: Session = Depends(get_db)):
+    """Move a Just chat into a project, or out of it with project_id null."""
+    session = db.get(models.ChatSession, session_id)
+    if session is None or session.mode != "general":
+        raise HTTPException(status_code=404, detail="Chat not found")
+    if request.project_id is not None and db.get(models.Project, request.project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    session.project_id = request.project_id
+    db.commit()
+    return session_rows([session], db)[0]
 
 
 class SessionRenameRequest(BaseModel):
@@ -1284,6 +1377,8 @@ class GeneralChatRequest(BaseModel):
     web: bool = False
     # A spreadsheet pinned to the chat: the question is answered by pandas code in the sandbox.
     dataset_id: int | None = None
+    # A new chat starts in this project (ignored for an existing chat).
+    project_id: int | None = None
 
 
 def get_setting(db: Session, key: str, default: str = "") -> str:
@@ -1300,6 +1395,8 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
         raise HTTPException(status_code=413, detail="A photo is larger than 8 MB.")
     if request.regenerate and request.edit_message_id:
         raise HTTPException(status_code=422, detail="Regenerate or edit, not both")
+    if not request.session_id:
+        project_for_new_chat(request, db)  # fail before any photo is stored
     client_id = http_request.client.host if http_request.client else "unknown"
     wait = safety.check_rate_limit(client_id)
     if wait is not None:
@@ -1359,7 +1456,8 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
             db.delete(row)
     if session is None:
         title = question[:80] if request.question.strip() else "📷 Photo"
-        session = models.ChatSession(document_id=None, mode="general", title=title)
+        session = models.ChatSession(document_id=None, mode="general", title=title,
+                                     project_id=project_for_new_chat(request, db))
         db.add(session)
     if request.model:
         session.model = request.model
@@ -1395,9 +1493,11 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
         except websearch.WebSearchError as exc:
             web_error = str(exc)
     memories = [m.text for m in db.query(models.Memory).order_by(models.Memory.id).all()]
+    project = db.get(models.Project, session.project_id) if session.project_id else None
     messages = general.build_messages(question, history, model, images=images_b64, history_images=history_images,
                                       instructions=get_setting(db, general.INSTRUCTIONS_KEY), memories=memories,
-                                      web_results=web_results)
+                                      web_results=web_results,
+                                      project=(project.name, project.instructions) if project else None)
     prepared = PreparedAnswer(session, Plan(search_query=question), websearch.sources(web_results) if web_results else [],
                               messages, web=bool(web_results), model=model, switched_to_vision=switched)
     prepared.user_message_id = user_message.id
@@ -1602,6 +1702,36 @@ def general_tokens(prepared: PreparedAnswer, stats: dict):
                                   keep_alive=keep)
 
 
+AUTO_TITLES = os.getenv("AUTO_TITLES", "true").lower() != "false"
+
+
+def title_chat(session_id: str, question: str, answer: str) -> None:
+    """Give a new Just chat a short title from its first exchange. Runs in the background."""
+    try:
+        reply = ollama_chat([{"role": "system", "content": general.TITLE_SYSTEM},
+                             {"role": "user", "content": f"User: {question[:500]}\nAssistant: {answer[:500]}"}],
+                            model=OLLAMA_MODEL, stream=False, options={"temperature": 0.2, "num_predict": 20}).json()
+        title = general.clean_title(reply.get("message", {}).get("content", ""))
+    except (AssistantError, requests.RequestException, ValueError):
+        return
+    if not title:
+        return
+    with SessionLocal() as db:
+        session = db.get(models.ChatSession, session_id)
+        if session is not None and session.title == question[:80]:  # not renamed in the meantime
+            session.title = title
+            db.commit()
+
+
+def schedule_title(db: Session, session: models.ChatSession, question: str, answer: str) -> None:
+    """After a chat's first answer, unless the user already named it."""
+    if not AUTO_TITLES or session.title != question[:80]:
+        return
+    if db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id).count() != 2:
+        return
+    threading.Thread(target=title_chat, args=(session.id, question, answer), daemon=True).start()
+
+
 def spreadsheet_answer(request: GeneralChatRequest, http_request: Request, db: Session) -> dict:
     """A Just chat question about the pinned spreadsheet: computed in the sandbox, saved in the chat."""
     if request.regenerate or request.edit_message_id or request.images:
@@ -1619,7 +1749,8 @@ def spreadsheet_answer(request: GeneralChatRequest, http_request: Request, db: S
             raise HTTPException(status_code=404, detail="Chat not found")
     result = datasets.analyse_question(dataset, question, http_request, data_history(db, session))
     if session is None:
-        session = models.ChatSession(document_id=None, mode="general", title=question[:80])
+        session = models.ChatSession(document_id=None, mode="general", title=question[:80],
+                                     project_id=project_for_new_chat(request, db))
         db.add(session)
         db.commit()
     user_message = save_message(db, session, "user", question)
@@ -1649,6 +1780,7 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
         if not answer:
             raise AssistantError("Ollama returned an empty answer.")
         save_message(db, prepared.session, "assistant", answer, None, prepared.sources or None)
+        schedule_title(db, prepared.session, prepared.plan.search_query, answer)
         tracing.finish(root, output=answer)
     except HTTPException as exc:
         tracing.finish(root, error=str(exc.detail))
@@ -1704,6 +1836,7 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
             if not answer:
                 raise AssistantError("Ollama returned an empty answer.")
             message = save_message(db, prepared.session, "assistant", answer, None, prepared.sources or None)
+            schedule_title(db, prepared.session, prepared.plan.search_query, answer)
             finished = True
             yield sse("done", {"message_id": message.id, "session_id": prepared.session.id, "speed": speed_info(stats)})
         except (AssistantError, requests.RequestException) as exc:

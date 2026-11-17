@@ -3,6 +3,7 @@ resource limits, so a runaway or malicious script cannot affect the next one.
 
 POST /inspect {"file": "<name>"}            -> columns, dtypes, examples, preview
 POST /run     {"file": "<name>", "code": ""} -> result of the code
+POST /exec    {"code": ""}                   -> printed output of a chat code block (no file)
 GET  /health
 
 Only files directly inside DATA_DIR can be named (no paths). The container itself has no
@@ -73,13 +74,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0 or length > MAX_BODY or self.path not in ("/inspect", "/run"):
+        if length <= 0 or length > MAX_BODY or self.path not in ("/inspect", "/run", "/exec"):
             self._send(400, {"ok": False, "error": "bad request"})
             return
         try:
             request = json.loads(self.rfile.read(length))
         except ValueError:
             self._send(400, {"ok": False, "error": "invalid JSON"})
+            return
+        if self.path == "/exec":  # a code block from a chat answer: no spreadsheet
+            self._send(200, execute({"action": "exec", "code": str(request.get("code", ""))}))
             return
         path = resolve(str(request.get("file", "")))
         if path is None:
