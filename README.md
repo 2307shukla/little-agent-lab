@@ -170,7 +170,7 @@ All three fail open: if Redis is unavailable the limiter allows requests and the
 - **Encryption:** AES-256-GCM. Set `BACKUP_PASSPHRASE` in `.env`, and keep a copy somewhere safe: without it the backups cannot be read.
 - **Incremental files:** files are stored once under a keyed hash, so later backups only add new files. The database dump is small and is taken in full each time.
 - **Restore test:** `-Verify` restores into a throwaway Postgres and Qdrant that keep data only in memory, then compares row counts, vector counts and every file's checksum with what was backed up.
-- **Status and alerts:** every run is logged to `backups/log.jsonl` and shown in the app's status bar. Set `ALERT_WEBHOOK_URL` (a Slack or Teams incoming webhook) to be alerted when a backup fails.
+- **Status and alerts:** every run is logged to `backups/log.jsonl` and shown in the app's status bar. If Docker isn't responding when a backup is due, that is logged as a failure too (never a silent skip), and each run's full output is kept in `backups/last-run.log`. Set `ALERT_WEBHOOK_URL` (a Slack or Teams incoming webhook) to be alerted when a backup fails.
 - **Optional cloud copy:** set `S3_ENDPOINT`, `S3_BUCKET` and keys for any S3-compatible storage (Cloudflare R2 and Backblaze B2 have free tiers). Only new files are uploaded, everything is already encrypted, and pruned snapshots are deleted remotely too.
 
 ## Database migrations
