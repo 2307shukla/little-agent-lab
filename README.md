@@ -62,14 +62,14 @@ The API and worker run inside Docker, which avoids host Python package restricti
 
 ## Screenshots
 
-| Light | Dark (follows Windows, or use the ◐ button) |
-|---|---|
-| ![Little Agent Lab in light mode](docs/screenshots/light.png) | ![Little Agent Lab in dark mode](docs/screenshots/dark.png) |
+| Light | Dark (follows Windows, or use the ◐ button) | Phone |
+|---|---|---|
+| ![Little Agent Lab chat in light mode](docs/screenshots/light.png) | ![Little Agent Lab chat in dark mode](docs/screenshots/dark.png) | ![Little Agent Lab on a phone](docs/screenshots/phone.png) |
 
-The screenshots use the fictional fixtures in `evaluation/fixtures/`. To retake them with the app running:
+To retake them with the app running (they show the chat that opens first):
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --headless=new --hide-scrollbars --window-size=1280,2200 --virtual-time-budget=15000 --screenshot="$PWD\docs\screenshots\light.png" http://localhost:3000
+.\scripts\screenshots.ps1
 ```
 
 ## How a question is answered

@@ -146,3 +146,29 @@ def test_queue_failure_marks_insights_failed(client, monkeypatch):
     doc_id = add_document(status="completed")
     body = client.get(f"/documents/{doc_id}/insights").json()
     assert body["status"] == "failed" and "Redis" in body["error"]
+
+
+def test_document_deleted_while_insights_run_is_not_resurrected(monkeypatch):
+    """Deleting a PDF while the model is still reading it must not save insights for it
+    (on PostgreSQL that row would break the foreign key and crash the job)."""
+    doc_id = add_document(status="completed")
+    add_chunks(doc_id, INVOICE)
+
+    def analyse_then_document_deleted(text):
+        with SessionLocal() as other:  # the API deletes the document meanwhile
+            other.query(models.DocumentInsight).filter(models.DocumentInsight.document_id == doc_id).delete()
+            other.query(models.DocumentChunk).filter(models.DocumentChunk.document_id == doc_id).delete()
+            other.delete(other.get(models.Document, doc_id))
+            other.commit()
+        return {"executive_summary": "x", "entities": [], "timeline": []}
+
+    monkeypatch.setattr(insights, "analyse", analyse_then_document_deleted)
+    with SessionLocal() as db:
+        assert insights.generate_insights(doc_id, db) == {"status": "deleted"}
+    with SessionLocal() as db:
+        assert db.get(models.DocumentInsight, doc_id) is None
+
+
+def test_already_deleted_document_is_skipped_quietly():
+    with SessionLocal() as db:
+        assert insights.generate_insights(987654, db) == {"status": "deleted"}

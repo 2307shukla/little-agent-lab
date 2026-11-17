@@ -81,7 +81,7 @@ def generate_insights_task(document_id: int):
 
     db = SessionLocal()
     try:
-        generate_insights(document_id, db)
-        return {"document_id": document_id, "status": "completed"}
+        result = generate_insights(document_id, db)
+        return {"document_id": document_id, "status": result.get("status", "completed")}
     finally:
         db.close()

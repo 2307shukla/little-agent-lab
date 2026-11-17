@@ -178,20 +178,29 @@ def mark(db: Session, document_id: int, status: str, **fields) -> models.Documen
     return insight
 
 
+def document_gone(db: Session, document_id: int) -> bool:
+    db.expire_all()  # see deletions made by the API while this job was running
+    return db.get(models.Document, document_id) is None
+
+
 def generate_insights(document_id: int, db: Session) -> dict:
-    doc = db.get(models.Document, document_id)
-    if doc is None:
-        raise ValueError("Document not found")
+    """Returns {"status": "deleted"} when the document was deleted before or during the job."""
+    if document_gone(db, document_id):
+        return {"status": "deleted"}
     chunks = (db.query(models.DocumentChunk).filter(models.DocumentChunk.document_id == document_id)
               .order_by(models.DocumentChunk.page, models.DocumentChunk.chunk_index).all())
     mark(db, document_id, "running", error=None)
     try:
         result = analyse(document_text(chunks))
     except Exception as exc:
+        if document_gone(db, document_id):
+            return {"status": "deleted"}
         detail = str(exc) if isinstance(exc, (AssistantError, ValueError)) else "Insight generation failed; see worker logs."
         print(f"Insights failed for id={document_id}: {type(exc).__name__}: {exc}")
         mark(db, document_id, "failed", error=detail)
         raise
+    if document_gone(db, document_id):  # deleted while the model was reading it: nothing to save
+        return {"status": "deleted"}
     mark(db, document_id, "completed", executive_summary=result["executive_summary"],
          entities_json=json.dumps(result["entities"]), timeline_json=json.dumps(result["timeline"]),
          model=OLLAMA_MODEL, error=None)

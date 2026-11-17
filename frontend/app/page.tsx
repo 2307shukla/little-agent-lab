@@ -1143,8 +1143,8 @@ export default function Home() {
               {chatScope === "general" && (
                 <button className="ghost-button" type="button" onClick={() => void openInstructions()} title="Custom instructions: about you and how to answer">⚙ <span className="hide-narrow">Instructions</span></button>
               )}
-              <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"}>⤓ Export</button>
-              <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"}>+ New chat</button>
+              <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"} aria-label="Export this chat">⤓ <span className="hide-narrow">Export</span></button>
+              <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"} aria-label="New chat">+ <span className="hide-narrow">New chat</span></button>
             </div>
           </div>
           <div className={`chat-layout ${chatListOpen ? "list-open" : ""}`}>
