@@ -203,3 +203,61 @@
   .composer .question-row input#document-question{font-size:16px}  /* stops iOS zooming in */
 }
 @media(max-width:760px){.status-button{font-size:0;gap:0;padding:8px}.brand span:last-child{display:none}}
+
+/* ---- Compact layout: slim upload bar, one-line document list with a ⋮ menu, collapsible insights ---- */
+.dropzone{min-height:0;flex-direction:row;justify-content:flex-start;gap:10px;padding:12px 14px;text-align:left}
+.dropzone .upload-icon{font-size:18px;margin:0}
+.dropzone .drop-title{font-size:13px;font-weight:600;margin:0}
+.dropzone .drop-hint{font-size:11px;margin:0 0 0 auto}
+.history-item{position:relative}
+.history-row{padding:9px 8px;gap:10px}
+.history-row .doc-icon{border:0;padding:0;font-size:16px}
+.history-row .doc-info{min-width:0;flex:1;display:flex;align-items:baseline;gap:8px}
+.history-row .doc-info strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.history-row .doc-info small{flex:none;font-size:11px}
+.status-dot{flex:none;width:8px;height:8px;border-radius:50%;background:#b8c2bd}
+.status-dot.completed{background:#5aa33f}.status-dot.processing,.status-dot.pending,.status-dot.uploaded{background:#e0a33a;animation:pulse 1.4s infinite}.status-dot.failed{background:#c9573a}
+@keyframes pulse{50%{opacity:.35}}
+.row-menu{position:relative;flex:none;padding-right:4px}
+.menu-button{width:32px;height:32px;font-size:16px;border-radius:8px}
+.menu{position:absolute;right:4px;top:34px;z-index:20;min-width:170px;background:var(--surface,#fff);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px #0000002a;padding:4px;display:flex;flex-direction:column}
+.menu button{border:0;background:transparent;text-align:left;padding:9px 10px;border-radius:7px;font:13px 'Segoe UI',Arial,sans-serif;color:var(--ink);cursor:pointer}
+.menu button:hover:not(:disabled){background:var(--mint)}
+.menu button.danger{color:#c0603e}.menu button:disabled{opacity:.45;cursor:not-allowed}
+.insight-sections{display:flex;flex-direction:column;gap:8px}
+.insight-sections details{border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--surface-2,#fbfcf9)}
+.insight-sections summary{cursor:pointer;padding:11px 0;font:600 13px 'Segoe UI',Arial,sans-serif;color:var(--ink);list-style:none;display:flex;align-items:center;gap:8px}
+.insight-sections summary::-webkit-details-marker{display:none}
+.insight-sections summary::before{content:"›";font-size:16px;color:var(--muted);transition:transform .15s;display:inline-block;width:10px}
+.insight-sections details[open] summary::before{transform:rotate(90deg)}
+.insight-sections summary small{margin-left:auto;font:11px Consolas,monospace;color:var(--muted)}
+.insight-sections details>:not(summary){margin-bottom:12px}
+.group-label{display:block;font:600 11px 'Segoe UI',Arial,sans-serif;color:var(--muted);margin:4px 0 6px}
+.view-data .data-panel,.view-docs .history-panel{margin-top:12px}
+
+/* ---- Phones: smaller type, tighter spacing, smaller buttons, no monospace labels ---- */
+@media(max-width:600px){
+  html{font-size:14px}
+  body{font-size:14px}
+  h1{font-size:24px;letter-spacing:-.5px;margin:8px 0}
+  h2,.panel-heading h2{font-size:16px;margin:0}
+  .shell{padding:0 10px}
+  .topbar{height:52px}
+  .chat-home{height:calc(100dvh - 52px - 10px);margin:5px 0 !important}
+  .panel{padding:12px;border-radius:10px;border-width:1px}
+  .workspace{gap:10px;padding-bottom:10px}
+  .insights-panel,.ask-panel,.data-panel,.history-panel{margin-bottom:10px}
+  .panel-heading{margin-bottom:8px;gap:8px}
+  .panel-heading .step,.file-kind,.eyebrow,.privacy-note{display:none}
+  .ghost-button{height:32px;padding:0 10px;border-radius:8px;font-size:12px}
+  .ask-button,.submit{min-height:36px;height:36px;border-radius:8px}
+  .composer .ask-button{width:38px;height:38px;min-height:38px;border-radius:50%}
+  .dropzone{padding:10px 12px;border-radius:8px}
+  .dropzone .drop-hint{display:none}
+  .summary>p,.insight-summary,.answer-text,.bubble{font-size:14px;line-height:1.55}
+  .chat-home .bubble{font-size:14px}
+  .scope-toggle button{padding:5px 9px;font-size:12px}
+  .empty-state,.progress-state{padding:12px 0}
+  .empty-state .spark{display:none}
+  footer{padding:14px 0;font-size:10px}
+}

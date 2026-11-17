@@ -10,6 +10,8 @@ The version is shown in the app's footer and returned by `GET /health` and `GET 
 - Chat is the home screen, laid out like a messaging app: bubbles, a typing indicator, answers streaming word by word and the message box pinned to the bottom. Uploads, insights and spreadsheets moved to a **Documents & data** tab.
 - **📎 Attach** in the message box: PDFs are uploaded and read, then the chat switches to them; spreadsheets are added for analysis.
 - Phones: past chats behind a ☰ button, a compact top bar and no zoom-in when typing.
+- Compact layout: three tabs (💬 Chat, 📄 Documents, ▦ Data) so one section shows at a time; no banner; a slim one-line upload bar; insights in sections that start closed; one line per document with Open, Chat, Rename and Delete in a ⋮ menu.
+- Phones: smaller type (14px body, 16px headings), tighter padding, 36px buttons and no monospace step labels.
 
 ### Fixed
 - Phone gateway: the certificate is served when the phone opens the PC's IP address (browsers send no server name then).

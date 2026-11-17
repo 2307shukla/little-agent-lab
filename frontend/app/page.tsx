@@ -121,9 +121,16 @@ export default function Home() {
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
   // Chat is the home screen; documents, insights and spreadsheets are on the second tab.
-  const [view, setView] = useState<"chat" | "library">("chat");
+  const [view, setView] = useState<"chat" | "docs" | "data">("chat");
+  const [docMenu, setDocMenu] = useState<number | null>(null);  // the open ⋮ menu in the document list
   const [chatListOpen, setChatListOpen] = useState(false);  // phones: past chats behind ☰
   const attachRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (docMenu === null) return;
+    const close = (event: MouseEvent) => { if (!(event.target as Element).closest?.(".row-menu")) setDocMenu(null); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [docMenu]);
   const [attachments, setAttachments] = useState<{ id: string; name: string; state: "working" | "done" | "error"; note: string }[]>([]);
 
   const [insights, setInsights] = useState<Insights | null>(null);
@@ -627,7 +634,7 @@ export default function Home() {
       setAttachments((all) => [...all, { id, name: f.name, state: "working", note: "Uploading…" }]);
       if (isSheet(f)) {
         const failure = await uploadDatasetFile(f);
-        set(failure ? { state: "error", note: failure } : { state: "done", note: "Added. Ask about it under Documents & data → Spreadsheets." });
+        set(failure ? { state: "error", note: failure } : { state: "done", note: "Added. Ask about it in the ▦ Data tab." });
         continue;
       }
       if (!isPdf(f)) { set({ state: "error", note: "Only PDF, CSV and Excel files can be attached." }); continue; }
@@ -648,7 +655,7 @@ export default function Home() {
           if (status.status === "failed") throw new Error(status.error ?? "Could not read this document.");
           ready = status.status === "completed";
         }
-        if (!ready) throw new Error("Still reading. It will appear under Documents & data when done.");
+        if (!ready) throw new Error("Still reading. It will appear under 📄 Documents when done.");
         pdfIds.push(uploaded.document_id);
         set({ state: "done", note: "Ready. Ask about it below." });
       } catch (cause) {
@@ -903,7 +910,8 @@ export default function Home() {
         <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setView("chat"); }} aria-label="Little Agent Lab home"><span className="brand-mark">L</span><span>little agent lab</span></a>
         <nav className="view-tabs" aria-label="Sections">
           <button type="button" className={view === "chat" ? "active" : ""} aria-current={view === "chat" ? "page" : undefined} onClick={() => setView("chat")}>💬 <span>Chat</span></button>
-          <button type="button" className={view === "library" ? "active" : ""} aria-current={view === "library" ? "page" : undefined} onClick={() => setView("library")}>📄 <span>Documents &amp; data</span></button>
+          <button type="button" className={view === "docs" ? "active" : ""} aria-current={view === "docs" ? "page" : undefined} onClick={() => setView("docs")}>📄 <span>Documents</span></button>
+          <button type="button" className={view === "data" ? "active" : ""} aria-current={view === "data" ? "page" : undefined} onClick={() => setView("data")}>▦ <span>Data</span></button>
         </nav>
         <div className="topbar-actions">
         <button type="button" className="theme-button" onClick={() => setTheme((t) => (t === "system" ? "dark" : t === "dark" ? "light" : "system"))} title={`Theme: ${theme} (click to change)`} aria-label={`Colour theme: ${theme}`}>
@@ -924,13 +932,6 @@ export default function Home() {
         </div>
         </div>
       </header>
-      {view === "library" && (
-      <section className="intro">
-        <div className="eyebrow"><span>01</span> DOCUMENT EXPERIMENT</div>
-        <h1>Give a document<br /><em>a little intelligence.</em></h1>
-        <p className="lead">Upload PDFs for a summary and insights, and spreadsheets for analysis. Then chat about them in 💬 Chat.</p>
-      </section>
-      )}
       {view === "chat" && (
         <section className="panel ask-panel chat-home" id="chat" aria-label={chatScope === "general" ? "Chat" : chatScope === "workspace" ? "Ask across documents" : "Ask this document"}>
           <div className="panel-heading">
@@ -1077,19 +1078,19 @@ export default function Home() {
           </div>
         </section>
       )}
-      {view === "library" && (<>
+      {view === "docs" && (<>
       <section className="workspace" aria-label="PDF summarization">
         <div className="panel upload-panel">
-          <div className="panel-heading"><div><span className="step">STEP 01</span><h2>Add a document</h2></div><span className="file-kind">PDF · MAX 20 MB</span></div>
+          <div className="panel-heading"><div><span className="step">STEP 01</span><h2>Add files</h2></div><span className="file-kind">PDF · CSV · EXCEL · MAX 20 MB</span></div>
           <form onSubmit={submit}>
             <input ref={inputRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm" onChange={selectFile} aria-label="Choose PDF, CSV or Excel files" />
             <button className={`dropzone ${file ? "has-file" : ""} ${dragging ? "dragging" : ""}`} type="button" onClick={() => inputRef.current?.click()} disabled={busy}
               onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
               onDrop={(event) => { event.preventDefault(); setDragging(false); const dropped = Array.from(event.dataTransfer.files); if (dropped.length) void handleFiles(dropped); }}>
-              <span className="upload-icon">↑</span>
-              <span className="drop-title">{dragging ? "Drop to upload" : file ? file.name : "Drop PDFs or spreadsheets here"}</span>
-              <span className="drop-hint">{file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB · Select another file` : "or click to choose · several files at once are fine"}</span>
+              <span className="upload-icon">📎</span>
+              <span className="drop-title">{dragging ? "Drop to upload" : file ? file.name : "Choose PDFs or spreadsheets"}</span>
+              <span className="drop-hint">{file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB · tap to change` : "or drag them here"}</span>
             </button>
             <button className="submit" type="submit" disabled={!file || busy}>
               {phase === "uploading" ? "Uploading…" : phase === "processing" ? "Reading and indexing…" : "Upload and prepare document"}
@@ -1107,7 +1108,7 @@ export default function Home() {
               <li className="queue-clear"><button type="button" className="icon-button" onClick={() => setQueue([])}>Clear list</button></li>
             </ul>
           )}
-          <p className="privacy-note"><span>⌑</span> Local Ollama summaries and embeddings. No paid API is used.</p>
+          <p className="privacy-note"><span>⌑</span> Everything is processed on this computer.</p>
         </div>
         <div className="panel result-panel" aria-live="polite">
           <div className="panel-heading"><div><span className="step">STEP 02</span><h2>Your document</h2></div>{result?.status === "completed" && <span className="doc-ready"><span className="status-pill">READY</span><button type="button" className="ghost-button" onClick={() => { if (chatScope !== "document") switchScope("document"); setView("chat"); }}>💬 Chat about it</button></span>}</div>
@@ -1124,6 +1125,45 @@ export default function Home() {
           )}
         </div>
       </section>
+      <section className="panel history-panel">
+        <div className="panel-heading">
+          <div><span className="step">YOUR WORKSPACE</span><h2>Recent documents</h2></div>
+          {documents.length > 3 && (
+            <input className="doc-search" type="search" value={docFilter} onChange={(event) => setDocFilter(event.target.value)} placeholder="Search documents…" aria-label="Search documents" />
+          )}
+          <div className="chat-controls">
+            {completedDocuments.length > 1 && <button className="ghost-button" type="button" onClick={() => { switchScope("workspace"); setView("chat"); }}>Ask across all ↗</button>}
+            <span className="file-kind">{documents.length} SAVED</span>
+          </div>
+        </div>
+        {documents.length === 0 ? <p className="history-empty">Uploaded documents will appear here.</p> : (
+          <div className="history-list">
+            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).length === 0 && (
+              <p className="history-empty">No documents match “{docFilter}”.</p>
+            )}
+            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).map((document) => (
+              <div className={`history-item ${selectedId === document.document_id ? "selected" : ""}`} key={document.document_id}>
+                <button className={`history-row ${selectedId === document.document_id ? "selected" : ""}`} type="button" onClick={() => { setDocMenu(null); void openDocument(document.document_id); }} title={document.filename}>
+                  <span className="doc-icon" aria-hidden="true">📄</span>
+                  <span className="doc-info"><strong>{document.filename}</strong><small>{new Date(document.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</small></span>
+                  <span className={`status-dot ${document.status}`} title={document.status} aria-label={document.status} />
+                </button>
+                <div className="row-menu">
+                  <button type="button" className="icon-button menu-button" onClick={() => setDocMenu((open) => open === document.document_id ? null : document.document_id)} aria-haspopup="menu" aria-expanded={docMenu === document.document_id} aria-label={`Actions for ${document.filename}`}>⋮</button>
+                  {docMenu === document.document_id && (
+                    <div className="menu" role="menu">
+                      {document.status === "completed" && <button type="button" role="menuitem" onClick={() => { setDocMenu(null); void openDocument(document.document_id).then(() => setView("chat")); }}>💬 Chat about it</button>}
+                      <button type="button" role="menuitem" onClick={() => { setDocMenu(null); void openDocument(document.document_id); }}>📄 Open</button>
+                      <button type="button" role="menuitem" onClick={() => { setDocMenu(null); void renameDocument(document.document_id, document.filename); }}>✎ Rename</button>
+                      <button type="button" role="menuitem" className="danger" disabled={document.status === "processing"} onClick={() => { setDocMenu(null); void deleteDocument(document.document_id, document.filename); }}>🗑 Delete</button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
       {result?.status === "completed" && selectedId && insights && (
         <section className="panel insights-panel" aria-label="Document insights" aria-live="polite">
           <div className="panel-heading">
@@ -1137,28 +1177,31 @@ export default function Home() {
           ) : insights.status === "failed" ? (
             <p className="ask-error" role="alert">{insights.error ?? "Insight generation failed."}</p>
           ) : (
-            <div className="insights-grid">
-              <div>
-                <span className="step">EXECUTIVE SUMMARY</span>
+            <div className="insight-sections">
+              <details>
+                <summary>Summary</summary>
                 <p className="insight-summary">{insights.executive_summary}</p>
-                {!!insights.entities?.length && (
+              </details>
+              {!!insights.entities?.length && (
+                <details>
+                  <summary>Key facts, people and amounts <small>{insights.entities.length}</small></summary>
                   <div className="entity-groups">
                     {Object.entries(insights.entities.reduce<Record<string, Entity[]>>((groups, entity) => {
                       (groups[entity.type] ??= []).push(entity);
                       return groups;
                     }, {})).map(([type, items]) => (
                       <div className="entity-group" key={type}>
-                        <span className="step">{(ENTITY_LABELS[type] ?? type).toUpperCase()}</span>
+                        <span className="group-label">{ENTITY_LABELS[type] ?? type}</span>
                         <div className="entity-chips">
                           {items.map((entity) => <span className={`entity-chip ${entity.type}`} key={entity.name} title={entity.detail || undefined}>{entity.name}</span>)}
                         </div>
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-              <div>
-                <span className="step">TIMELINE</span>
+                </details>
+              )}
+              <details>
+                <summary>Timeline <small>{insights.timeline?.length ?? 0}</small></summary>
                 {insights.timeline?.length ? (
                   <ol className="timeline">
                     {insights.timeline.map((item, index) => (
@@ -1170,11 +1213,13 @@ export default function Home() {
                     ))}
                   </ol>
                 ) : <p className="thread-empty">No dated events found in this document.</p>}
-              </div>
+              </details>
             </div>
           )}
         </section>
       )}
+      </>)}
+      {view === "data" && (<>
       <section className="panel data-panel" aria-label="Spreadsheet analysis">
         <div className="panel-heading">
           <div><span className="step">DATA ANALYSIS</span><h2>Ask a spreadsheet</h2></div>
@@ -1238,41 +1283,8 @@ export default function Home() {
           ))}
         </div>
       </section>
-      <section className="panel history-panel">
-        <div className="panel-heading">
-          <div><span className="step">YOUR WORKSPACE</span><h2>Recent documents</h2></div>
-          {documents.length > 3 && (
-            <input className="doc-search" type="search" value={docFilter} onChange={(event) => setDocFilter(event.target.value)} placeholder="Search documents…" aria-label="Search documents" />
-          )}
-          <div className="chat-controls">
-            {completedDocuments.length > 1 && <button className="ghost-button" type="button" onClick={() => { switchScope("workspace"); setView("chat"); }}>Ask across all ↗</button>}
-            <span className="file-kind">{documents.length} SAVED</span>
-          </div>
-        </div>
-        {documents.length === 0 ? <p className="history-empty">Uploaded documents will appear here.</p> : (
-          <div className="history-list">
-            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).length === 0 && (
-              <p className="history-empty">No documents match “{docFilter}”.</p>
-            )}
-            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).map((document) => (
-              <div className={`history-item ${selectedId === document.document_id ? "selected" : ""}`} key={document.document_id}>
-                <button className={`history-row ${selectedId === document.document_id ? "selected" : ""}`} type="button" onClick={() => void openDocument(document.document_id)}>
-                  <span className="doc-icon">PDF</span>
-                  <span className="doc-info"><strong>{document.filename}</strong><small>#{document.document_id} · {new Date(document.created_at).toISOString().replace("T", " ").slice(0, 16)} UTC</small></span>
-                  <span className={`doc-status ${document.status}`}>{document.status}</span>
-                  <span className="row-arrow" aria-hidden="true">↗</span>
-                </button>
-                <span className="row-actions">
-                  <button type="button" className="icon-button" onClick={() => void renameDocument(document.document_id, document.filename)} aria-label={`Rename ${document.filename}`} title="Rename">✎</button>
-                  <button type="button" className="icon-button danger" onClick={() => void deleteDocument(document.document_id, document.filename)} aria-label={`Delete ${document.filename}`} title="Delete" disabled={document.status === "processing"}>🗑</button>
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
       </>)}
-      {view === "library" && <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>}
+      {view !== "chat" && <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>}
     </main>
   );
 }
