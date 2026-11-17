@@ -899,6 +899,7 @@ def session_rows(sessions: list[models.ChatSession], db: Session) -> list[dict]:
                       .group_by(models.ChatMessage.session_id).all())
     return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
              "message_count": counts.get(s.id, 0), "model": s.model, "mode": s.mode, "project_id": s.project_id,
+             "pinned": bool(s.pinned),
              "dataset_id": json.loads(s.document_ids).get("dataset_id") if s.mode == "data" and s.document_ids else None,
              "document_ids": json.loads(s.document_ids) if s.document_ids and s.mode != "data" else None} for s in sessions]
 
@@ -915,7 +916,8 @@ def search_sessions(query, q: str | None, db: Session) -> list[dict]:
                        .filter(models.ChatMessage.content.ilike(pattern, escape="\\")))
         query = query.filter(or_(models.ChatSession.title.ilike(pattern, escape="\\"),
                                  models.ChatSession.id.in_(in_messages)))
-    sessions = query.order_by(models.ChatSession.updated_at.desc()).limit(SESSION_LIST_LIMIT).all()
+    sessions = (query.order_by(models.ChatSession.pinned.desc(), models.ChatSession.updated_at.desc())
+                .limit(SESSION_LIST_LIMIT).all())
     return session_rows(sessions, db)
 
 
@@ -1006,6 +1008,78 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Project not found")
     db.query(models.ChatSession).filter(models.ChatSession.project_id == project_id).update({"project_id": None})
     db.delete(project)
+    db.commit()
+    return Response(status_code=204)
+
+
+class SessionPinRequest(BaseModel):
+    pinned: bool
+
+
+@app.put("/sessions/{session_id}/pin")
+def pin_session(session_id: str, request: SessionPinRequest, db: Session = Depends(get_db)):
+    """Pinned chats are listed first (any chat: Just, document or workspace)."""
+    session = db.get(models.ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    session.pinned = request.pinned
+    db.commit()
+    return session_rows([session], db)[0]
+
+
+# --- Saved prompts -----------------------------------------------------------------
+
+MAX_PROMPTS = 100
+
+
+class PromptRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=4000)
+
+
+def prompt_json(prompt: models.Prompt) -> dict:
+    return {"id": prompt.id, "title": prompt.title, "text": prompt.text}
+
+
+def clean_prompt(request: PromptRequest) -> tuple[str, str]:
+    title, text = " ".join(request.title.split()), request.text.strip()
+    if not title or not text:
+        raise HTTPException(status_code=422, detail="A prompt needs a name and some text")
+    return title, text
+
+
+@app.get("/prompts")
+def list_prompts(db: Session = Depends(get_db)):
+    return [prompt_json(p) for p in db.query(models.Prompt).order_by(models.Prompt.title).all()]
+
+
+@app.post("/prompts", status_code=201)
+def create_prompt(request: PromptRequest, db: Session = Depends(get_db)):
+    if db.query(models.Prompt).count() >= MAX_PROMPTS:
+        raise HTTPException(status_code=422, detail=f"You can save up to {MAX_PROMPTS} prompts; delete one first")
+    title, text = clean_prompt(request)
+    prompt = models.Prompt(title=title, text=text)
+    db.add(prompt)
+    db.commit()
+    return prompt_json(prompt)
+
+
+@app.patch("/prompts/{prompt_id}")
+def update_prompt(prompt_id: int, request: PromptRequest, db: Session = Depends(get_db)):
+    prompt = db.get(models.Prompt, prompt_id)
+    if prompt is None:
+        raise HTTPException(status_code=404, detail="Prompt not found")
+    prompt.title, prompt.text = clean_prompt(request)
+    db.commit()
+    return prompt_json(prompt)
+
+
+@app.delete("/prompts/{prompt_id}", status_code=204)
+def delete_prompt(prompt_id: int, db: Session = Depends(get_db)):
+    prompt = db.get(models.Prompt, prompt_id)
+    if prompt is None:
+        raise HTTPException(status_code=404, detail="Prompt not found")
+    db.delete(prompt)
     db.commit()
     return Response(status_code=204)
 

@@ -51,7 +51,7 @@ RETENTION_DAYS = int(os.getenv("BACKUP_RETENTION_DAYS", "30"))
 KEEP_MIN = int(os.getenv("BACKUP_KEEP_MIN", "3"))
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
 COUNTED_TABLES = ("documents", "document_chunks", "document_insights", "chat_sessions", "chat_messages", "datasets",
-                  "app_settings", "memories", "projects")
+                  "app_settings", "memories", "projects", "prompts")
 
 
 class BackupError(Exception):

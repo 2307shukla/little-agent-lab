@@ -46,7 +46,9 @@ type ChatMessage = {
 };
 type SendAction = { regenerate?: boolean; editId?: number };
 type ChatModel = { name: string; vision: boolean; default: boolean; size_gb: number; parameters?: string | null };
-type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null; project_id?: number | null };
+type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null; project_id?: number | null; pinned?: boolean };
+type SavedPrompt = { id: number; title: string; text: string };
+type PromptForm = { id?: number; title: string; text: string };
 type ChatScope = "general" | "document" | "workspace";
 type ChatTarget = number | "workspace" | "general";
 type QueueItem = { id: string; name: string; kind: "pdf" | "sheet" | "other"; status: "waiting" | "uploading" | "queued" | "done" | "error"; message?: string };
@@ -238,6 +240,12 @@ export default function Home() {
   const [projectForm, setProjectForm] = useState<ProjectForm | null>(null);
   const [projectError, setProjectError] = useState("");
   const [moveMenu, setMoveMenu] = useState<string | null>(null);
+  // Saved prompts: typing "/" in an empty message box lists them.
+  const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>([]);
+  const [promptPick, setPromptPick] = useState(0);
+  const [promptForm, setPromptForm] = useState<PromptForm | null>(null);
+  const [promptError, setPromptError] = useState("");
+  const [exportMenu, setExportMenu] = useState(false);
   useEffect(() => {
     try { setChatModel(localStorage.getItem(MODEL_KEY) ?? ""); } catch { /* storage may be blocked */ }
     fetch(`${API}/chat/models`).then((r) => (r.ok ? r.json() : null)).then((body) => {
@@ -254,6 +262,12 @@ export default function Home() {
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, [docMenu]);
+  useEffect(() => {
+    if (!exportMenu) return;
+    const close = (event: MouseEvent) => { if (!(event.target as Element).closest?.(".export-wrap")) setExportMenu(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [exportMenu]);
   const [attachments, setAttachments] = useState<{ id: string; name: string; state: "working" | "done" | "error"; note: string }[]>([]);
 
   const [insights, setInsights] = useState<Insights | null>(null);
@@ -975,7 +989,7 @@ export default function Home() {
         document.getElementById("document-question")?.focus();
       } else if (event.key === "Escape") {
         if (abortRef.current) abortRef.current.abort();
-        else { setInstructionsOpen(false); setMemoriesOpen(false); setProjectForm(null); setMoveMenu(null); }
+        else { setInstructionsOpen(false); setMemoriesOpen(false); setProjectForm(null); setPromptForm(null); setMoveMenu(null); setExportMenu(false); }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -987,7 +1001,53 @@ export default function Home() {
     if (response?.ok) setProjects(await response.json());
   }
 
-  useEffect(() => { void loadProjects(); }, []);
+  async function loadPrompts() {
+    const response = await fetch(`${API}/prompts`).catch(() => null);
+    if (response?.ok) setSavedPrompts(await response.json());
+  }
+
+  useEffect(() => { void loadProjects(); void loadPrompts(); }, []);
+
+  async function togglePin(row: SessionRow) {
+    const response = await fetch(`${API}/sessions/${row.session_id}/pin`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !row.pinned }),
+    }).catch(() => null);
+    if (!response?.ok) { setAskError("Could not pin that chat."); return; }
+    const target = chatTarget();
+    if (target !== null) await loadSessions(target, false);
+  }
+
+  async function savePrompt() {
+    if (!promptForm) return;
+    const response = await fetch(promptForm.id ? `${API}/prompts/${promptForm.id}` : `${API}/prompts`, {
+      method: promptForm.id ? "PATCH" : "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: promptForm.title, text: promptForm.text }),
+    }).catch(() => null);
+    if (!response?.ok) {
+      const detail = await response?.json().then((b) => (typeof b.detail === "string" ? b.detail : null)).catch(() => null);
+      setPromptError(detail ?? "Could not save the prompt. Give it a name and some text.");
+      return;
+    }
+    setPromptForm(null);
+    await loadPrompts();
+  }
+
+  async function deletePrompt(prompt: SavedPrompt) {
+    if (!window.confirm(`Delete the saved prompt "${prompt.title}"?`)) return;
+    const response = await fetch(`${API}/prompts/${prompt.id}`, { method: "DELETE" }).catch(() => null);
+    if (response?.ok || response?.status === 404) setSavedPrompts((all) => all.filter((p) => p.id !== prompt.id));
+  }
+
+  function applyPrompt(prompt: SavedPrompt) {
+    setQuestion(/[:\n]$/.test(prompt.text) ? `${prompt.text} ` : prompt.text);
+    setPromptPick(0);
+    window.setTimeout(() => document.getElementById("document-question")?.focus(), 0);
+  }
+
+  function printChat() {
+    setExportMenu(false);
+    window.setTimeout(() => window.print(), 50);
+  }
 
   function pickProject(id: number | null) {
     activeProjectRef.current = id;
@@ -1372,6 +1432,11 @@ export default function Home() {
   const lastUserId = [...messages].reverse().find((m) => m.role === "user")?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === "assistant")?.id;
   const lastAnswerIsAnalysis = Boolean([...messages].reverse().find((m) => m.role === "assistant")?.analysis);
+  // "/" at the start of the message box opens the saved-prompt menu, filtered by what follows.
+  const slashQuery = question.startsWith("/") && !question.includes("\n") ? question.slice(1).trim().toLowerCase() : null;
+  const promptMatches = slashQuery === null ? [] : savedPrompts.filter((p) =>
+    !slashQuery || p.title.toLowerCase().includes(slashQuery) || p.text.toLowerCase().includes(slashQuery)).slice(0, 8);
+  const pick = Math.min(promptPick, Math.max(0, promptMatches.length - 1));
   const showChat = chatScope === "general" || (chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady);
   return (
     <main className={`shell view-${view}`}>
@@ -1434,7 +1499,16 @@ export default function Home() {
                   <button className="ghost-button" type="button" onClick={() => void openMemories()} title="Facts the assistant remembers in every Just chat">🧠 <span className="hide-narrow">Memory</span></button>
                 </>
               )}
-              <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"} aria-label="Export this chat">⤓ <span className="hide-narrow">Export</span></button>
+              <span className="export-wrap">
+                <button className="ghost-button" type="button" onClick={() => setExportMenu((open) => !open)} disabled={messages.length === 0}
+                  title={messages.length ? "Save or print this chat" : "Nothing to export yet"} aria-label="Export this chat" aria-haspopup="menu" aria-expanded={exportMenu}>⤓ <span className="hide-narrow">Export</span></button>
+                {exportMenu && (
+                  <span className="menu export-menu" role="menu">
+                    <button type="button" role="menuitem" onClick={() => { setExportMenu(false); exportChat(); }}>⤓ Markdown file</button>
+                    <button type="button" role="menuitem" onClick={printChat}>🖨 Print or save as PDF</button>
+                  </span>
+                )}
+              </span>
               <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"} aria-label="New chat">+ <span className="hide-narrow">New chat</span></button>
             </div>
           </div>
@@ -1469,7 +1543,7 @@ export default function Home() {
                         onKeyDown={(event) => { if (event.key === "Enter") void saveChatTitle(s.session_id); if (event.key === "Escape") setRenamingChat(null); }} />
                     ) : (
                       <button type="button" className="chat-open" onClick={() => selectSession(s.session_id)} disabled={asking} title={s.title}>
-                        <span className="chat-title">{s.title}</span>
+                        <span className="chat-title">{s.pinned && <span className="pin-mark" aria-label="Pinned">📌 </span>}{s.title}</span>
                         <span className="chat-meta">{new Date(s.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{s.message_count ? ` · ${s.message_count} msgs` : ""}</span>
                       </button>
                     )}
@@ -1478,6 +1552,8 @@ export default function Home() {
                         <button type="button" onClick={() => setMoveMenu((open) => (open === s.session_id ? null : s.session_id))} disabled={asking}
                           aria-haspopup="menu" aria-expanded={moveMenu === s.session_id} aria-label={`Move chat ${s.title} to a project`} title="Move to project">📁</button>
                       )}
+                      <button type="button" className={s.pinned ? "pinned" : ""} onClick={() => void togglePin(s)} disabled={asking}
+                        aria-pressed={Boolean(s.pinned)} aria-label={`${s.pinned ? "Unpin" : "Pin"} chat ${s.title}`} title={s.pinned ? "Unpin" : "Pin to the top"}>📌</button>
                       <button type="button" onClick={() => startRenameChat(s)} disabled={asking} aria-label={`Rename chat ${s.title}`} title="Rename">✎</button>
                       <button type="button" onClick={() => void deleteChat(s)} disabled={asking} aria-label={`Delete chat ${s.title}`} title="Delete">×</button>
                     </span>
@@ -1510,6 +1586,10 @@ export default function Home() {
               </div>
             </div>
           )}
+          <div className="print-title" aria-hidden="true">
+            <strong>{sessions.find((s) => s.session_id === sessionId)?.title ?? "Chat"}</strong>
+            <span>Little Agent Lab · printed {new Date().toLocaleString()}</span>
+          </div>
           <div className="thread" aria-live="polite">
             {messages.length === 0 && chatScope === "general" && (
               <div className="welcome">
@@ -1646,13 +1726,48 @@ export default function Home() {
           {editing && (
             <div className="editing-bar">✎ Editing your question. Send to replace it and get a new answer. <button type="button" onClick={cancelEdit}>Cancel</button></div>
           )}
+          {slashQuery !== null && (
+            <div className="prompt-menu" id="prompt-menu" role="listbox" aria-label="Saved prompts">
+              {promptMatches.length === 0 && (
+                <p className="prompt-empty">{savedPrompts.length ? "No saved prompt matches." : "No saved prompts yet. Save text you type often, like \"Review this code for bugs:\"."}</p>
+              )}
+              {promptMatches.map((p, i) => (
+                <div key={p.id} className={`prompt-item ${i === pick ? "active" : ""}`} role="option" aria-selected={i === pick}
+                  onMouseEnter={() => setPromptPick(i)}>
+                  <button type="button" className="prompt-use" onClick={() => applyPrompt(p)}>
+                    <strong>{p.title}</strong><span>{p.text}</span>
+                  </button>
+                  <button type="button" className="prompt-tool" onClick={() => { setPromptError(""); setPromptForm({ id: p.id, title: p.title, text: p.text }); }} aria-label={`Edit prompt ${p.title}`} title="Edit">✎</button>
+                  <button type="button" className="prompt-tool" onClick={() => void deletePrompt(p)} aria-label={`Delete prompt ${p.title}`} title="Delete">×</button>
+                </div>
+              ))}
+              <button type="button" className="prompt-new" onClick={() => { setPromptError(""); setPromptForm({ title: slashQuery ? question.slice(1).trim() : "", text: "" }); }}>＋ Save a new prompt</button>
+              <p className="prompt-hint">↑↓ choose · Enter insert · Esc cancel</p>
+            </div>
+          )}
           <form className="question-form composer" onSubmit={askQuestion}>
             <div className="question-row">
               <input ref={attachRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm,image/*" onChange={(event) => void attachFiles(event)} aria-label="Attach photos, PDF, CSV or Excel files" />
               <input ref={cameraRef} className="file-input" type="file" accept="image/*" capture="environment" onChange={(event) => void takePhoto(event)} aria-label="Take a photo" />
               <button type="button" className="attach-button" onClick={() => attachRef.current?.click()} disabled={asking} title="Attach photos, a PDF, CSV or Excel file" aria-label="Attach a file">📎</button>
               <button type="button" className="attach-button camera-button" onClick={() => cameraRef.current?.click()} disabled={asking} title="Take a photo" aria-label="Take a photo">📷</button>
-              <input id="document-question" aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? (chatSheet ? `Ask about ${chatSheet.filename}…` : "Message the assistant…") : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
+              <input id="document-question" aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question}
+                onChange={(event) => { setQuestion(event.target.value); setPromptPick(0); }}
+                aria-autocomplete="list" aria-expanded={slashQuery !== null} aria-controls="prompt-menu"
+                onKeyDown={(event) => {
+                  if (slashQuery === null) return;
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    const n = promptMatches.length || 1;
+                    setPromptPick((pick + (event.key === "ArrowDown" ? 1 : n - 1)) % n);
+                  } else if ((event.key === "Enter" || event.key === "Tab") && promptMatches[pick]) {
+                    event.preventDefault();
+                    applyPrompt(promptMatches[pick]);
+                  } else if (event.key === "Escape") {
+                    event.stopPropagation();
+                    setQuestion("");
+                  }
+                }} placeholder={chatScope === "general" ? (chatSheet ? `Ask about ${chatSheet.filename}…` : "Message the assistant…") : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
               {voiceEnabled && (
                 <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
                   {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
@@ -1688,6 +1803,25 @@ export default function Home() {
                   {instructionsState === "saved" && <span className="modal-ok">✓ Saved</span>}
                   <button type="button" className="ghost-button" onClick={() => setInstructionsOpen(false)}>Cancel</button>
                   <button type="button" className="ask-button" onClick={() => void saveInstructions()} disabled={instructionsState === "saving" || instructions === instructionsSaved}>Save</button>
+                </div>
+              </div>
+            </div>
+          )}
+          {promptForm && (
+            <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setPromptForm(null); }}>
+              <div className="modal" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
+                <h3 id="prompt-title">{promptForm.id ? "Edit prompt" : "Save a prompt"}</h3>
+                <p className="modal-hint">Type <kbd>/</kbd> in the message box to insert it. End it with ":" to add your own text after it.</p>
+                <input className="modal-input" value={promptForm.title} maxLength={80} autoFocus placeholder="Name, e.g. Code review" aria-label="Prompt name"
+                  onChange={(event) => { setPromptForm({ ...promptForm, title: event.target.value }); setPromptError(""); }} />
+                <textarea value={promptForm.text} maxLength={4000} rows={6} aria-label="Prompt text"
+                  onChange={(event) => { setPromptForm({ ...promptForm, text: event.target.value }); setPromptError(""); }}
+                  placeholder={"e.g. Review this code for bugs, security problems and readability. Suggest fixes:"} />
+                <div className="modal-row">
+                  <span className="modal-count">{promptForm.text.length} / 4000</span>
+                  {promptError && <span className="modal-error">{promptError}</span>}
+                  <button type="button" className="ghost-button" onClick={() => setPromptForm(null)}>Cancel</button>
+                  <button type="button" className="ask-button" onClick={() => void savePrompt()} disabled={!promptForm.title.trim() || !promptForm.text.trim()}>Save</button>
                 </div>
               </div>
             </div>

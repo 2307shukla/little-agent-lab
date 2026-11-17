@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.4.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.5.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -122,6 +122,10 @@ A project groups related Just chats, such as "Java interview prep", and has its 
 
 Python code blocks in Just chat answers have **▶ Run**: the code runs in the same locked-down `sandbox` container as spreadsheet analysis (no network, no files, CPU, memory and time limits, the same code check), and what it prints appears under the block. It can import `math`, `statistics`, `json`, `re`, `datetime`, `itertools`, `collections`, `functools`, `random`, `string`, `decimal`, `fractions`, `heapq`, `bisect`, `numpy` and `pandas`, and may define classes. Every code block also has **⤓** to save it as a file (a Java class is saved under its class name). API: `POST /code/run` with `{"code": ...}`.
 
+### Saved prompts
+
+Type **/** at the start of the message box to list your saved prompts; keep typing to filter, use ↑↓ and Enter (or click) to insert one, Esc to cancel. **＋ Save a new prompt** in that list stores text you type often, such as "Review this code for bugs:" (end it with ":" to add your own text after it); ✎ and × edit or delete a prompt. Up to 100. API: `GET/POST /prompts`, `PATCH/DELETE /prompts/{id}`.
+
 ### Welcome screen and shortcuts
 
 A new chat opens on suggestions (explain, write and run code, improve writing, plan; or spreadsheet questions when one is pinned). Shortcuts: **Ctrl+Shift+O** new chat, **Ctrl+K** search chats, **/** jump to the message box, **Esc** stop an answer or close a dialog.
@@ -140,7 +144,7 @@ The answer model is loaded when the API starts and whenever the app is opened, a
 
 ## Managing chats
 
-Past chats are listed beside the conversation, newest first, with their date and message count. A new Just chat gets a short title from its first question and answer a few seconds after the answer (written by the answer model in the background; a chat you renamed keeps your name; turn it off with `AUTO_TITLES=false`). **Search chats** matches chat names and the text of every message. Hover a chat to rename it (✎) or delete it (×; asks first, cannot be undone). The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}` and `DELETE /sessions/{id}`.
+Past chats are listed beside the conversation, newest first, with their date and message count. A new Just chat gets a short title from its first question and answer a few seconds after the answer (written by the answer model in the background; a chat you renamed keeps your name; turn it off with `AUTO_TITLES=false`). **Search chats** matches chat names and the text of every message. Hover a chat to pin it to the top (📌), rename it (✎) or delete it (×; asks first, cannot be undone). **⤓ Export** saves the open chat as a Markdown file or prints it (choose "Save as PDF" in the print dialog): the printout has the chat title and date and only the conversation. The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}`, `PUT /sessions/{id}/pin` with `{"pinned": true}` and `DELETE /sessions/{id}`.
 
 ## Chat across documents
 
@@ -367,7 +371,7 @@ docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c
 - [x] Streaming chat with memory, query rewriting, a tool call and reasoning; page citations that open the PDF
 - [x] Chat with one document or across all or selected documents
 - [x] Spreadsheet analysis (CSV/XLSX) with model-written pandas code in an isolated sandbox, charts, and spreadsheet chats in Just chat
-- [x] Just chat: memory, projects with their own instructions, auto-titled chats, and ▶ Run for Python code blocks
+- [x] Just chat: memory, projects with their own instructions, auto-titled and pinned chats, saved prompts, ▶ Run for Python code blocks, and print or PDF export
 - [x] Optional voice (Whisper + Kokoro) and optional web search (SearXNG), both off by default
 - [x] Rate limiting, a prompt-injection guardrail and a semantic answer cache (Redis)
 - [x] Observability with Arize Phoenix; evaluation sets for documents and charts
