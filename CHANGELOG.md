@@ -3,6 +3,24 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.4.0] - 2026-11-18
+
+Projects, runnable code, charts, and spreadsheets right in the chat.
+
+### Added
+- **Projects**: group Just chats under a name with their own instructions; filter the chat list by project, start new chats in it, move chats with 📁. Deleting a project keeps its chats.
+- **▶ Run** on Python code blocks: runs in the locked-down sandbox with a few safe imports and shows what it printed. **⤓** saves any code block as a file.
+- **Welcome screen** for new chats with suggestion cards (spreadsheet questions when one is pinned), and shortcuts: Ctrl+Shift+O new chat, Ctrl+K search chats, / to type, Esc to stop or close.
+- **Automatic chat titles**: a short title from the first question and answer, written in the background; renamed chats keep their name (`AUTO_TITLES=false` turns it off).
+- **Charts** for spreadsheet answers: horizontal bars for categories, a line for dates and months (in calendar order); hover or arrow keys for values, the table under "Show table".
+- **Spreadsheets in Just chat**: attach one with 📎 (or 💬 on the Data tab) to pin it; questions are answered by code run on it, with chart and code in the chat. Reopened chats pin their spreadsheet again.
+- Uploading the same spreadsheet again reuses the existing one and its chats.
+
+### Fixed
+- Saving ⚙ Instructions from the PC (localhost:3000) was blocked by the browser: the API didn't allow PUT across origins. It only worked through the phone gateway.
+- Spreadsheet follow-ups such as "which of those months was highest?" now see the earlier code, so they reuse its grouping instead of answering a different question.
+- Backups now count and verify the memories and projects tables.
+
 ## [1.3.0] - 2026-11-17
 
 Just chat remembers you and can search the web; spreadsheet questions become chats you can come back to.
