@@ -34,18 +34,36 @@ function Log([string]$Message) {
     if ((Get-Item $logFile).Length -gt 512KB) { Get-Content $logFile -Tail 2000 | Set-Content $logFile -Encoding UTF8 }
 }
 
-function Invoke-WithTimeout([scriptblock]$Block, [int]$Seconds) {
-    $job = Start-Job $Block
-    if (Wait-Job $job -Timeout $Seconds) { $out = Receive-Job $job; Remove-Job $job -Force; return @{ done = $true; output = $out } }
-    Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force
-    return @{ done = $false; output = $null }
+function Invoke-Native([string]$Exe, [string]$Arguments, [int]$Seconds) {
+    # Runs a command as its own process and kills it (and its children) if it takes longer than
+    # $Seconds. A frozen docker.exe or wsl.exe can't block the watchdog this way; PowerShell
+    # background jobs could (Stop-Job waits for the stuck process forever).
+    $outFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -NoNewWindow -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError "$outFile.err" -WorkingDirectory $project
+        if ($p.WaitForExit($Seconds * 1000)) {
+            return @{ done = $true; code = $p.ExitCode; output = (Get-Content $outFile -Raw -ErrorAction SilentlyContinue) }
+        }
+        cmd /c "taskkill /F /T /PID $($p.Id) >nul 2>&1"
+        return @{ done = $false; code = $null; output = $null }
+    } catch {
+        return @{ done = $false; code = $null; output = $null }
+    } finally {
+        Remove-Item $outFile, "$outFile.err" -Force -ErrorAction SilentlyContinue
+    }
 }
 
-function Test-Wsl { (Invoke-WithTimeout { wsl.exe -l -q 2>$null | Out-Null; $LASTEXITCODE } 20).done }
+function Test-Wsl { (Invoke-Native "wsl.exe" "-l -q" 20).done }
 
 function Test-Docker {
-    $r = Invoke-WithTimeout { docker info --format '{{.ServerVersion}}' 2>$null; $LASTEXITCODE } 30
-    return [bool]($r.done -and $r.output -and $r.output[-1] -eq 0)
+    $r = Invoke-Native "docker" "info --format {{.ServerVersion}}" 30
+    return [bool]($r.done -and $r.code -eq 0)
+}
+
+function Start-App {
+    $r = Invoke-Native "docker" "compose up -d" 180
+    if (-not $r.done) { Log "docker compose up -d did not finish within 3 minutes." }
 }
 
 function Get-DockerDesktopPath {
@@ -82,7 +100,7 @@ if ($CheckOnly) {
 
 if ($wslOk -and $dockerOk) {
     # Healthy. Make sure the app is up (cheap if it already is).
-    Push-Location $project; docker compose up -d 2>$null | Out-Null; Pop-Location
+    Start-App
     exit 0
 }
 
@@ -98,7 +116,7 @@ if (-not $wslOk) {
     $kill = cmd /c "taskkill /F /IM wslservice.exe 2>&1"
     Log "taskkill: $kill"
     if ($kill -match "Access is denied") { Log "Not running as administrator; install with install-watchdog.ps1 so repairs can work." }
-    $shutdown = Invoke-WithTimeout { wsl.exe --shutdown 2>&1 | Out-Null } 60
+    $shutdown = Invoke-Native "wsl.exe" "--shutdown" 60
     Log ("wsl --shutdown: " + $(if ($shutdown.done) { "done" } else { "timed out" }))
     if (-not (Test-Wsl)) { Log "WSL still frozen after repair. Restart Windows to clear it."; exit 2 }
     Log "WSL responds again."
@@ -109,7 +127,7 @@ if (-not $wslOk) {
 Restart-DockerDesktop
 if (Wait-Docker 240) {
     Log "Docker engine is running. Starting little-agent-lab."
-    Push-Location $project; docker compose up -d 2>$null | Out-Null; Pop-Location
+    Start-App
     Log "Repair complete."
     exit 0
 }

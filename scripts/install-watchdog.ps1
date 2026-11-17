@@ -49,7 +49,7 @@ $onWake.Subscription = @"
 
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+    -MultipleInstances StopExisting -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($atLogon, $every10, $onWake) -Principal $taskPrincipal `
     -Settings $settings -Description "Repairs a frozen WSL/Docker Desktop (common after Modern Standby) and keeps little-agent-lab running." -Force | Out-Null

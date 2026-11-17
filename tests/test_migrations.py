@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, text
 from app import migrations, models  # noqa: F401
 from app.database import Base
 
-HEAD = "0004"
+HEAD = "0005"
 
 
 def fresh_engine(tmp_path, name):
@@ -39,6 +39,7 @@ def test_existing_database_is_adopted_without_losing_data(tmp_path):
         connection.execute(text("ALTER TABLE chat_messages DROP COLUMN images_json"))
         connection.execute(text("ALTER TABLE chat_messages DROP COLUMN feedback"))
         connection.execute(text("DROP TABLE app_settings"))
+        connection.execute(text("DROP TABLE memories"))
         connection.execute(text("INSERT INTO documents (id, filename, object_key, status, created_at) "
                                 "VALUES (1, 'kept.pdf', 'k.pdf', 'completed', '2026-01-01')"))
     message = migrations.migrate(engine)

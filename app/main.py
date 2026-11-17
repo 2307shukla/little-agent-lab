@@ -822,7 +822,7 @@ def resolve_workspace_request(request: WorkspaceAskRequest, db: Session) -> Scop
     """A continued workspace chat keeps the documents it started with."""
     if request.session_id:
         session = db.get(models.ChatSession, request.session_id)
-        if session is None or session.document_id is not None or session.mode == "general":
+        if session is None or session.document_id is not None or session.mode != "documents":
             raise HTTPException(status_code=404, detail="Workspace chat not found")
         return workspace_scope(json.loads(session.document_ids) if session.document_ids else None, db)
     return workspace_scope(request.document_ids, db)
@@ -865,12 +865,15 @@ def save_message(db: Session, session: models.ChatSession, role: str, content: s
 
 
 def message_json(message: models.ChatMessage) -> dict:
+    sources = json.loads(message.sources_json) if message.sources_json else []
     return {
         "id": message.id,
         "role": message.role,
         "content": message.content,
         "reasoning": message.reasoning,
-        "sources": json.loads(message.sources_json) if message.sources_json else [],
+        "sources": sources if isinstance(sources, list) else [],
+        # Spreadsheet chats store the pandas code and result with the answer.
+        "analysis": sources.get("analysis") if isinstance(sources, dict) else None,
         "images": [f"/chat/images/{name}" for name in json.loads(message.images_json)] if message.images_json else [],
         "feedback": message.feedback,
         "created_at": message.created_at,
@@ -894,8 +897,9 @@ def session_rows(sessions: list[models.ChatSession], db: Session) -> list[dict]:
                       .filter(models.ChatMessage.session_id.in_([s.id for s in sessions]))
                       .group_by(models.ChatMessage.session_id).all())
     return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
-             "message_count": counts.get(s.id, 0), "model": s.model,
-             "document_ids": json.loads(s.document_ids) if s.document_ids else None} for s in sessions]
+             "message_count": counts.get(s.id, 0), "model": s.model, "mode": s.mode,
+             "dataset_id": json.loads(s.document_ids).get("dataset_id") if s.mode == "data" and s.document_ids else None,
+             "document_ids": json.loads(s.document_ids) if s.document_ids and s.mode != "data" else None} for s in sessions]
 
 
 SESSION_LIST_LIMIT = 50
@@ -922,7 +926,7 @@ def list_sessions(document_id: int, q: str | None = None, db: Session = Depends(
 @app.get("/workspace/sessions")
 def list_workspace_sessions(q: str | None = None, db: Session = Depends(get_db)):
     return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.document_id.is_(None),
-                                                               models.ChatSession.mode != "general"), q, db)
+                                                               models.ChatSession.mode == "documents"), q, db)
 
 
 @app.get("/chat/sessions")
@@ -996,6 +1000,8 @@ class PreparedAnswer:
     web: bool = False                         # answered from web search results
     model: str = OLLAMA_MODEL                 # the Ollama model that writes the answer
     user_message_id: int | None = None        # Just chat: the stored question (for edit / regenerate)
+    memory_saved: str | None = None           # Just chat: a "remember ..." fact that was saved
+    web_error: str | None = None              # Just chat: web search was asked for but failed
     switched_to_vision: bool = False          # Just chat: photo sent to the vision model instead
 
 
@@ -1274,6 +1280,8 @@ class GeneralChatRequest(BaseModel):
     regenerate: bool = False
     # Replace this question of yours (and everything after it) with `question`.
     edit_message_id: int | None = None
+    # Look the question up on the web (local SearXNG) and cite the results.
+    web: bool = False
 
 
 def get_setting(db: Session, key: str, default: str = "") -> str:
@@ -1373,11 +1381,121 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
         images_b64 = [b64 for _, b64 in stored] or [b for b in (general.load_image_b64(n, storage_path) for n in own_photos) if b]
     session.updated_at = datetime.now(timezone.utc)
     db.commit()
+    memory_saved = None
+    fact = general.memory_from(question) if reuse is None else None
+    if fact:
+        memory_saved = remember(db, fact, session.id)
+    web_results, web_error = [], None
+    if request.web:
+        query = question if len(question.split()) > 3 or not history else f"{history[-2][1] if len(history) > 1 else ''} {question}".strip()
+        try:
+            web_results = websearch.search(query[:300])
+        except websearch.WebSearchError as exc:
+            web_error = str(exc)
+    memories = [m.text for m in db.query(models.Memory).order_by(models.Memory.id).all()]
     messages = general.build_messages(question, history, model, images=images_b64, history_images=history_images,
-                                      instructions=get_setting(db, general.INSTRUCTIONS_KEY))
-    prepared = PreparedAnswer(session, Plan(search_query=question), [], messages, model=model, switched_to_vision=switched)
+                                      instructions=get_setting(db, general.INSTRUCTIONS_KEY), memories=memories,
+                                      web_results=web_results)
+    prepared = PreparedAnswer(session, Plan(search_query=question), websearch.sources(web_results) if web_results else [],
+                              messages, web=bool(web_results), model=model, switched_to_vision=switched)
     prepared.user_message_id = user_message.id
+    prepared.memory_saved = memory_saved
+    prepared.web_error = web_error
     return prepared
+
+
+def remember(db: Session, fact: str, session_id: str | None = None) -> str | None:
+    """Save a memory unless it is already there; the oldest go once there are too many."""
+    existing = {m.text.lower() for m in db.query(models.Memory).all()}
+    if fact.lower() in existing:
+        return fact
+    db.add(models.Memory(text=fact, session_id=session_id))
+    db.flush()
+    extra = db.query(models.Memory).count() - general.MAX_MEMORIES
+    if extra > 0:
+        for old in db.query(models.Memory).order_by(models.Memory.id).limit(extra).all():
+            db.delete(old)
+    db.commit()
+    return fact
+
+
+class MemoryRequest(BaseModel):
+    text: str = Field(min_length=3, max_length=general.MAX_MEMORY_CHARS)
+
+
+def memory_json(memory: models.Memory) -> dict:
+    return {"id": memory.id, "text": memory.text, "created_at": memory.created_at}
+
+
+@app.get("/memories")
+def list_memories(db: Session = Depends(get_db)):
+    return [memory_json(m) for m in db.query(models.Memory).order_by(models.Memory.id.desc()).all()]
+
+
+@app.post("/memories", status_code=201)
+def add_memory(request: MemoryRequest, db: Session = Depends(get_db)):
+    fact = " ".join(request.text.split())
+    remember(db, fact)
+    return next(memory_json(m) for m in db.query(models.Memory).all() if m.text.lower() == fact.lower())
+
+
+@app.delete("/memories/{memory_id}", status_code=204)
+def forget_memory(memory_id: int, db: Session = Depends(get_db)):
+    memory = db.get(models.Memory, memory_id)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    db.delete(memory)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.delete("/memories", status_code=204)
+def forget_everything(db: Session = Depends(get_db)):
+    db.query(models.Memory).delete()
+    db.commit()
+    return Response(status_code=204)
+
+
+class DataChatRequest(BaseModel):
+    dataset_id: int
+    question: str = Field(min_length=3, max_length=1000)
+    session_id: str | None = Field(default=None, max_length=36)
+
+
+@app.post("/chat/data")
+def data_chat(request: DataChatRequest, http_request: Request, db: Session = Depends(get_db)):
+    """Ask about a spreadsheet inside the chat: pandas code runs in the sandbox, and the
+    question, answer, code and result are saved as a chat you can come back to."""
+    dataset = db.get(models.Dataset, request.dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Spreadsheet not found")
+    session = None
+    if request.session_id:
+        session = db.get(models.ChatSession, request.session_id)
+        if (session is None or session.mode != "data"
+                or json.loads(session.document_ids or "{}").get("dataset_id") != dataset.id):
+            raise HTTPException(status_code=404, detail="Spreadsheet chat not found")
+    result = datasets.analyse_question(dataset, request.question, http_request)
+    if session is None:
+        session = models.ChatSession(document_id=None, mode="data", title=request.question.strip()[:80],
+                                     document_ids=json.dumps({"dataset_id": dataset.id}))
+        db.add(session)
+        db.commit()
+    question = save_message(db, session, "user", request.question.strip())
+    analysis = {"code": result["code"], "result": result["result"], "attempts": result["attempts"]}
+    answer = models.ChatMessage(session_id=session.id, role="assistant", content=result["answer"],
+                                sources_json=json.dumps({"analysis": analysis}))
+    db.add(answer)
+    db.commit()
+    return {"session_id": session.id, "user_message_id": question.id, "message_id": answer.id,
+            "answer": result["answer"], "analysis": analysis, "dataset_id": dataset.id}
+
+
+@app.get("/chat/data/sessions")
+def list_data_sessions(dataset_id: int, q: str | None = None, db: Session = Depends(get_db)):
+    query = db.query(models.ChatSession).filter(models.ChatSession.mode == "data",
+                                                models.ChatSession.document_ids == json.dumps({"dataset_id": dataset_id}))
+    return search_sessions(query, q, db)
 
 
 class FeedbackRequest(BaseModel):
@@ -1471,7 +1589,7 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
         trace_answer(root, prepared, answer, None, stats)
         if not answer:
             raise AssistantError("Ollama returned an empty answer.")
-        save_message(db, prepared.session, "assistant", answer)
+        save_message(db, prepared.session, "assistant", answer, None, prepared.sources or None)
         tracing.finish(root, output=answer)
     except HTTPException as exc:
         tracing.finish(root, error=str(exc.detail))
@@ -1481,6 +1599,8 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
         raise dependency_error(exc) from exc
     return {"session_id": prepared.session.id, "question": prepared.plan.search_query, "answer": answer,
             "user_message_id": prepared.user_message_id, "speed": speed_info(stats),
+            "sources": prepared.sources, "web": prepared.web, "memory_saved": prepared.memory_saved,
+            "web_error": prepared.web_error,
             "model": prepared.model, "switched_to_vision": prepared.switched_to_vision}
 
 
@@ -1501,16 +1621,18 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
         error: BaseException | None = None
         root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
         try:
-            yield sse("meta", {"session_id": prepared.session.id, "sources": [], "mode": "general",
+            yield sse("meta", {"session_id": prepared.session.id, "mode": "general",
                                "model": prepared.model, "switched_to_vision": prepared.switched_to_vision,
-                               "user_message_id": prepared.user_message_id})
+                               "user_message_id": prepared.user_message_id, "web": prepared.web,
+                               "sources": prepared.sources, "memory_saved": prepared.memory_saved,
+                               "web_error": prepared.web_error})
             for token in general_tokens(prepared, stats):
                 parts.append(token)
                 yield sse("token", {"text": token})
             answer = "".join(parts).strip()
             if not answer:
                 raise AssistantError("Ollama returned an empty answer.")
-            message = save_message(db, prepared.session, "assistant", answer)
+            message = save_message(db, prepared.session, "assistant", answer, None, prepared.sources or None)
             finished = True
             yield sse("done", {"message_id": message.id, "session_id": prepared.session.id, "speed": speed_info(stats)})
         except (AssistantError, requests.RequestException) as exc:

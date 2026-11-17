@@ -136,6 +136,12 @@ def delete_dataset(dataset_id: int, db: Session = Depends(get_db)):
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     object_key = dataset.object_key
+    # Spreadsheet chats about this file go with it.
+    chats = [c.id for c in db.query(models.ChatSession).filter(models.ChatSession.mode == "data").all()
+             if json.loads(c.document_ids or "{}").get("dataset_id") == dataset_id]
+    if chats:
+        db.query(models.ChatMessage).filter(models.ChatMessage.session_id.in_(chats)).delete(synchronize_session=False)
+        db.query(models.ChatSession).filter(models.ChatSession.id.in_(chats)).delete(synchronize_session=False)
     db.delete(dataset)
     db.commit()
     try:
@@ -216,15 +222,21 @@ def ask_dataset(dataset_id: int, request: DatasetQuestion, http_request: Request
     dataset = db.get(models.Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    return analyse_question(dataset, request.question, http_request)
+
+
+def analyse_question(dataset: models.Dataset, question: str, http_request: Request) -> dict:
+    """Write pandas code, run it in the sandbox (one repair attempt), explain the result.
+    Used by the Data tab and by spreadsheet chats. Raises HTTPException on failure."""
     client_id = http_request.client.host if http_request.client else "unknown"
     wait = safety.check_rate_limit(client_id)
     if wait is not None:
         raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
                             detail=f"Too many questions. Please wait {wait} seconds and try again.")
-    if safety.injection_reason(request.question):
+    if safety.injection_reason(question):
         raise HTTPException(status_code=400, detail=safety.GUARDRAIL_MESSAGE)
 
-    question = request.question.strip()
+    question = question.strip()
     schema = json.loads(dataset.schema_json)
     root = tracing.start("analyse", "CHAIN", input_value=question, **{"dataset.id": dataset.id,
                                                                       "dataset.filename": dataset.filename})
