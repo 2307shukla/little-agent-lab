@@ -22,6 +22,15 @@ This uses local tools without paid API subscriptions. Compute, disk, and electri
 
 ## One-flow local setup
 
+**Configuration (`.env`):** `start.ps1` and `backup.ps1` run `scripts\ensure-env.ps1` first. If `.env` is missing, it is created from `.env.example`. Settings that are new in `.env.example` are added to an existing `.env` without overwriting your values, and secrets (`SEARXNG_SECRET`, `BACKUP_PASSPHRASE`) are filled with strong random values. **Copy `BACKUP_PASSPHRASE` from `.env` into a password manager**, because backups cannot be decrypted without it. To do this by hand:
+
+```powershell
+Copy-Item .env.example .env        # only if .env does not exist yet
+.\scripts\ensure-env.ps1           # fill secrets and add any new settings
+```
+
+`.env` is ignored by git and is never pushed.
+
 From PowerShell, in this project folder, run:
 
 ```powershell

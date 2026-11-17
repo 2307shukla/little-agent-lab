@@ -4,6 +4,9 @@ param([switch]$Voice)
 
 $ErrorActionPreference = "Stop"
 
+# .env must exist and contain every setting from .env.example (never overwrites your values).
+& (Join-Path $PSScriptRoot "scripts\ensure-env.ps1")
+
 if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
     throw "Ollama is not installed or not on PATH. Install Ollama, then run this script again."
 }

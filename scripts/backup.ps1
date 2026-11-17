@@ -17,6 +17,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
+& (Join-Path $PSScriptRoot "ensure-env.ps1")   # creates .env and a backup passphrase if needed
 
 function Invoke-Tool([string[]]$ToolArgs) {
     docker compose --profile tools run --rm --build backup @ToolArgs
