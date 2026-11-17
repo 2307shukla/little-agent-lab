@@ -77,6 +77,8 @@ class ChatSession(Base):
     document_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
     # "documents" (document or workspace chat) or "general" (talk to the model, no documents).
     mode: Mapped[str] = mapped_column(String(16), default="documents", server_default="documents")
+    # Just chat: the Ollama model chosen for this chat (None = the default model).
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     title: Mapped[str] = mapped_column(String(200), default="New chat")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -91,4 +93,6 @@ class ChatMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
     sources_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Photos attached to a Just chat message: JSON list of stored file names.
+    images_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

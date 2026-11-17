@@ -33,14 +33,34 @@ type ChatMessage = {
   web?: boolean;
   pending?: boolean;
   error?: string;
+  images?: string[];   // photo URLs (data: while sending, then /chat/images/...)
+  model?: string;      // the model that wrote this answer
+  switchedToVision?: boolean;
 };
-type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null };
+type ChatModel = { name: string; vision: boolean; default: boolean; size_gb: number; parameters?: string | null };
+type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null };
 type ChatScope = "general" | "document" | "workspace";
 type ChatTarget = number | "workspace" | "general";
 type QueueItem = { id: string; name: string; kind: "pdf" | "sheet" | "other"; status: "waiting" | "uploading" | "queued" | "done" | "error"; message?: string };
 type Theme = "system" | "light" | "dark";
 const isPdf = (f: File) => f.name.toLowerCase().endsWith(".pdf");
 const isSheet = (f: File) => /\.(csv|tsv|xlsx|xlsm)$/i.test(f.name);
+const isImage = (f: File) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(f.name);
+const MAX_PHOTOS = 3;
+const MODEL_KEY = "lal-chat-model";
+
+/** Phone photos are large: shrink to 1600px JPEG in the browser before sending. */
+async function shrinkPhoto(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  if (!bitmap) throw new Error(`${file.name} could not be opened as a photo.`);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
 type ServiceState = { state: "ok" | "warn" | "down" | "off"; detail: string };
 type SystemStatus = { overall: "ok" | "warn" | "down"; services: Record<string, ServiceState>; version?: string };
 const SERVICE_LABELS: Record<string, string> = {
@@ -125,6 +145,16 @@ export default function Home() {
   const [docMenu, setDocMenu] = useState<number | null>(null);  // the open ⋮ menu in the document list
   const [chatListOpen, setChatListOpen] = useState(false);  // phones: past chats behind ☰
   const attachRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const [photos, setPhotos] = useState<string[]>([]);            // photos waiting to be sent
+  const [chatModels, setChatModels] = useState<ChatModel[]>([]);
+  const [chatModel, setChatModel] = useState<string>("");         // "" = the default model
+  useEffect(() => {
+    try { setChatModel(localStorage.getItem(MODEL_KEY) ?? ""); } catch { /* storage may be blocked */ }
+    fetch(`${API}/chat/models`).then((r) => (r.ok ? r.json() : null)).then((body) => {
+      if (body?.models) setChatModels(body.models);
+    }).catch(() => {});
+  }, []);
   useEffect(() => {
     if (docMenu === null) return;
     const close = (event: MouseEvent) => { if (!(event.target as Element).closest?.(".row-menu")) setDocMenu(null); };
@@ -445,7 +475,8 @@ export default function Home() {
     const rows = await response.json();
     setSessionId(id);
     setAskError("");
-    setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources })));
+    setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources,
+      images: (row.images ?? []).map((url: string) => `${API}${url}`) })));
   }, []);
 
   const loadSessions = useCallback(async (target: ChatTarget, openLatest: boolean) => {
@@ -643,7 +674,9 @@ export default function Home() {
     const list = Array.from(event.target.files ?? []);
     event.target.value = "";
     const pdfIds: number[] = [];
-    for (const f of list) {
+    const images = list.filter(isImage);
+    if (images.length) await addPhotos(images);
+    for (const f of list.filter((file) => !isImage(file))) {
       const id = nextId();
       const set = (patch: Partial<{ state: "working" | "done" | "error"; note: string }>) =>
         setAttachments((all) => all.map((a) => (a.id === id ? { ...a, ...patch } : a)));
@@ -684,6 +717,40 @@ export default function Home() {
     window.setTimeout(() => setAttachments((all) => all.filter((a) => a.state !== "done")), 8000);
   }
 
+  /** Photos are for Just chat: they are shown above the message box and sent with the next message. */
+  async function addPhotos(files: File[]) {
+    if (chatScopeRef.current !== "general") {
+      // Photos are for Just chat: start a fresh one (without reopening the latest chat).
+      resetChat();
+      chatScopeRef.current = "general";
+      setChatScope("general");
+      void loadSessions("general", false);
+    }
+    const room = MAX_PHOTOS - photos.length;
+    if (room <= 0) { setAskError(`At most ${MAX_PHOTOS} photos per message.`); return; }
+    if (files.length > room) setAskError(`Only the first ${room} photo(s) were added (at most ${MAX_PHOTOS} per message).`);
+    for (const file of files.slice(0, room)) {
+      try {
+        const url = await shrinkPhoto(file);
+        setPhotos((all) => [...all, url].slice(0, MAX_PHOTOS));
+      } catch (cause) {
+        setAskError(cause instanceof Error ? cause.message : "Could not open that photo.");
+      }
+    }
+    window.setTimeout(() => document.getElementById("document-question")?.focus(), 0);
+  }
+
+  async function takePhoto(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length) await addPhotos(files);
+  }
+
+  function pickModel(name: string) {
+    setChatModel(name);
+    try { if (name) localStorage.setItem(MODEL_KEY, name); else localStorage.removeItem(MODEL_KEY); } catch { /* ignore */ }
+  }
+
   async function askQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await sendQuestion(question, false);
@@ -693,7 +760,8 @@ export default function Home() {
     const text = rawText.trim();
     const workspace = chatScope === "workspace";
     const generalChat = chatScope === "general";
-    if (!text || asking || (chatScope === "document" && !selectedId)) return;
+    const sendingPhotos = chatScope === "general" ? photos : [];
+    if ((!text && !sendingPhotos.length) || asking || (chatScope === "document" && !selectedId)) return;
     const documentId = selectedId;
     const assistantId = nextId();
     const update = (patch: (message: ChatMessage) => ChatMessage) =>
@@ -702,8 +770,9 @@ export default function Home() {
     setAsking(true);
     setAskError("");
     setQuestion("");
+    setPhotos([]);
     setMessages((all) => [...all,
-      { id: nextId(), role: "user", content: text },
+      { id: nextId(), role: "user", content: text, images: sendingPhotos },
       { id: assistantId, role: "assistant", content: "", reasoning: "", pending: true }]);
 
     const controller = new AbortController();
@@ -713,7 +782,7 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(generalChat
-          ? { question: text, session_id: sessionId }
+          ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined }
           : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
           : { question: text, session_id: sessionId, allow_web: allowWeb }),
@@ -726,7 +795,8 @@ export default function Home() {
       await readEventStream(response, (event, data) => {
         if (event === "meta") {
           setSessionId(data.session_id);
-          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web }));
+          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web,
+            model: data.model, switchedToVision: data.switched_to_vision }));
         } else if (event === "thought") {
           update((m) => ({ ...m, reasoning: (m.reasoning ?? "") + data.text }));
         } else if (event === "token") {
@@ -839,6 +909,8 @@ export default function Home() {
 
   function selectSession(id: string) {
     setChatListOpen(false);
+    const row = sessions.find((r) => r.session_id === id);
+    if (chatScope === "general" && row) setChatModel(row.model ?? "");
     if (!id) { newChat(); return; }
     if (chatScope === "workspace") setWorkspaceIds(sessions.find((row) => row.session_id === id)?.document_ids ?? null);
     void loadSession(id);
@@ -964,6 +1036,14 @@ export default function Home() {
               </div>
             </div>
             <div className="chat-controls">
+              {chatScope === "general" && chatModels.length > 0 && (
+                <select className="model-select" value={chatModel} onChange={(event) => pickModel(event.target.value)} disabled={asking} aria-label="Model for this chat" title="Which local model answers">
+                  <option value="">{(chatModels.find((m) => m.default)?.name ?? "Default model") + " (default)"}</option>
+                  {chatModels.filter((m) => !m.default).map((m) => (
+                    <option key={m.name} value={m.name}>{m.name}{m.vision ? " 📷" : ""}{m.parameters ? ` · ${m.parameters}` : ""}</option>
+                  ))}
+                </select>
+              )}
               <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"}>⤓ Export</button>
               <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"}>+ New chat</button>
             </div>
@@ -1016,7 +1096,14 @@ export default function Home() {
           <div className="thread" aria-live="polite">
             {messages.length === 0 && <p className="thread-empty">{chatScope === "general" ? "Ask anything: explanations, writing, ideas, code. The model runs on this computer and remembers the conversation. It can't see your documents here; use This document or All documents for that." : chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
             {messages.map((m) => m.role === "user" ? (
-              <div className="bubble user" key={m.id}>{m.content}</div>
+              <div className="bubble user" key={m.id}>
+                {!!m.images?.length && (
+                  <div className="bubble-photos">
+                    {m.images.map((src, i) => <a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt={`Photo ${i + 1}`} /></a>)}
+                  </div>
+                )}
+                {m.content}
+              </div>
             ) : (
               <div className="bubble assistant" key={m.id}>
                 {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
@@ -1031,6 +1118,9 @@ export default function Home() {
                 {m.content ? <div className="answer-text">{m.pending ? <p>{m.content}<span className="caret" /></p> : <Markdown text={m.content} />}</div>
                   : m.pending && !m.reasoning ? <div className="answer-loading"><span className="typing" aria-label="Thinking"><i /><i /><i /></span><span>{chatScope === "general" ? "Thinking…" : "Finding relevant pages…"}</span></div> : null}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
+                {m.model && chatScope === "general" && !m.pending && (
+                  <span className="bubble-model">{m.switchedToVision ? `📷 ${m.model} (can see photos)` : m.model}</span>
+                )}
                 {!m.pending && m.content && (
                   <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
                 )}
@@ -1067,10 +1157,23 @@ export default function Home() {
               ))}
             </ul>
           )}
+          {photos.length > 0 && (
+            <div className="photo-tray" aria-label="Photos to send">
+              {photos.map((src, i) => (
+                <span className="photo-thumb" key={i}>
+                  <img src={src} alt={`Photo ${i + 1} to send`} />
+                  <button type="button" onClick={() => setPhotos((all) => all.filter((_, j) => j !== i))} aria-label={`Remove photo ${i + 1}`}>×</button>
+                </span>
+              ))}
+              <span className="photo-hint">Sent with your next message{!question.trim() ? " (or just press ➤)" : ""}</span>
+            </div>
+          )}
           <form className="question-form composer" onSubmit={askQuestion}>
             <div className="question-row">
-              <input ref={attachRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm" onChange={(event) => void attachFiles(event)} aria-label="Attach PDF, CSV or Excel files" />
-              <button type="button" className="attach-button" onClick={() => attachRef.current?.click()} disabled={asking} title="Attach a PDF, CSV or Excel file" aria-label="Attach a file">📎</button>
+              <input ref={attachRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm,image/*" onChange={(event) => void attachFiles(event)} aria-label="Attach photos, PDF, CSV or Excel files" />
+              <input ref={cameraRef} className="file-input" type="file" accept="image/*" capture="environment" onChange={(event) => void takePhoto(event)} aria-label="Take a photo" />
+              <button type="button" className="attach-button" onClick={() => attachRef.current?.click()} disabled={asking} title="Attach photos, a PDF, CSV or Excel file" aria-label="Attach a file">📎</button>
+              <button type="button" className="attach-button camera-button" onClick={() => cameraRef.current?.click()} disabled={asking} title="Take a photo" aria-label="Take a photo">📷</button>
               <input id="document-question" aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={chatScope === "general" ? "Message the assistant…" : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
               {voiceEnabled && (
                 <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
@@ -1079,7 +1182,7 @@ export default function Home() {
               )}
               {asking
                 ? <button className="ask-button stop" type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop the answer">■</button>
-                : <button className="ask-button" type="submit" disabled={!question.trim()} aria-label="Send">➤</button>}
+                : <button className="ask-button" type="submit" disabled={!question.trim() && !(chatScope === "general" && photos.length)} aria-label="Send">➤</button>}
             </div>
           </form>
           {webAvailable && chatScope !== "general" && (

@@ -261,3 +261,21 @@
   .empty-state .spark{display:none}
   footer{padding:14px 0;font-size:10px}
 }
+
+/* Installed app (standalone) on phones with a notch or gesture bar: keep clear of them. */
+.composer{padding-bottom:env(safe-area-inset-bottom)}
+.topbar{padding-top:env(safe-area-inset-top)}
+@media (display-mode: standalone){.topbar{height:calc(52px + env(safe-area-inset-top))}}
+
+/* ---- Model menu and photos in Just chat ---- */
+.model-select{height:32px;max-width:190px;border:1px solid var(--line);border-radius:8px;background:var(--surface,#fff);color:var(--ink);font:12px 'Segoe UI',Arial,sans-serif;padding:0 8px}
+.bubble-model{display:block;margin-top:6px;font:10px Consolas,monospace;color:var(--muted);letter-spacing:.02em}
+.bubble-photos{display:flex;flex-wrap:wrap;gap:4px;margin:-2px -4px 6px}
+.bubble-photos img{display:block;max-width:220px;max-height:220px;border-radius:8px;object-fit:cover}
+.photo-tray{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;flex:none}
+.photo-thumb{position:relative;width:56px;height:56px;flex:none}
+.photo-thumb img{width:100%;height:100%;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.photo-thumb button{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:#152322;color:#fff;font-size:12px;line-height:20px;padding:0;cursor:pointer}
+.photo-hint{font-size:11px;color:var(--muted)}
+@media (pointer: fine){.camera-button{display:none}}
+@media(max-width:600px){.model-select{max-width:150px;height:32px;font-size:12px}.bubble-photos img{max-width:160px;max-height:160px}}

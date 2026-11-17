@@ -825,6 +825,7 @@ def message_json(message: models.ChatMessage) -> dict:
         "content": message.content,
         "reasoning": message.reasoning,
         "sources": json.loads(message.sources_json) if message.sources_json else [],
+        "images": [f"/chat/images/{name}" for name in json.loads(message.images_json)] if message.images_json else [],
         "created_at": message.created_at,
     }
 
@@ -846,7 +847,7 @@ def session_rows(sessions: list[models.ChatSession], db: Session) -> list[dict]:
                       .filter(models.ChatMessage.session_id.in_([s.id for s in sessions]))
                       .group_by(models.ChatMessage.session_id).all())
     return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
-             "message_count": counts.get(s.id, 0),
+             "message_count": counts.get(s.id, 0), "model": s.model,
              "document_ids": json.loads(s.document_ids) if s.document_ids else None} for s in sessions]
 
 
@@ -904,9 +905,12 @@ def delete_session(session_id: str, db: Session = Depends(get_db)):
     session = db.get(models.ChatSession, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Chat session not found")
+    photos = [row[0] for row in db.query(models.ChatMessage.images_json)
+              .filter(models.ChatMessage.session_id == session_id, models.ChatMessage.images_json.isnot(None)).all()]
     db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session_id).delete(synchronize_session=False)
     db.delete(session)
     db.commit()
+    general.delete_images(photos, storage_path)
     return Response(status_code=204)
 
 
@@ -943,6 +947,8 @@ class PreparedAnswer:
     cached: dict | None = None               # semantic-cache hit: reuse this answer
     cache_embedding: list[float] | None = None  # set when the answer may be cached afterwards
     web: bool = False                         # answered from web search results
+    model: str = OLLAMA_MODEL                 # the Ollama model that writes the answer
+    switched_to_vision: bool = False          # Just chat: photo sent to the vision model instead
 
 
 def guard_request(request: AskRequest, http_request: Request) -> None:
@@ -1060,7 +1066,11 @@ def trace_answer(root, prepared: PreparedAnswer, answer: str, reasoning: str | N
     span = tracing.start("answer", "LLM", root, input_value=prepared.messages[-1]["content"],
                          start_time=stats.get("started_ns"))
     output = (f"<thought>{reasoning}</thought>\n" if reasoning else "") + answer
-    tracing.set_llm(span, OLLAMA_MODEL, prepared.messages, output, stats)
+    # Photos are sent to Ollama as base64; traces only note how many there were.
+    traced = [{**{k: v for k, v in m.items() if k != "images"},
+               **({"content": m["content"] + f" [{len(m['images'])} photo(s)]"} if m.get("images") else {})}
+              for m in prepared.messages]
+    tracing.set_llm(span, prepared.model, traced, output, stats)
     # Ollama's own timings show where the time went: loading the model, reading the
     # prompt (slow on CPU), or writing the answer.
     for key, attribute in (("total_duration", "llm.ollama_total_ms"), ("load_duration", "llm.ollama_load_ms"),
@@ -1206,40 +1216,93 @@ def stream_ask(scope: Scope, request: AskRequest, db: Session) -> StreamingRespo
 # --- General chat (no documents) ---------------------------------------------------
 
 class GeneralChatRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=general.GENERAL_MAX_QUESTION)
+    question: str = Field(default="", max_length=general.GENERAL_MAX_QUESTION)
     session_id: str | None = Field(default=None, max_length=36)
+    # Any installed Ollama model; omit to keep the chat's model (or the default).
+    model: str | None = Field(default=None, max_length=100)
+    # Photos as base64 (or data: URLs), JPEG/PNG/WebP, at most 3.
+    images: list[str] = Field(default_factory=list, max_length=general.MAX_IMAGES)
 
 
 def prepare_general(request: GeneralChatRequest, http_request: Request, db: Session) -> PreparedAnswer:
-    """Rate limit, open or continue the chat, store the question, build the prompt.
-    No prompt-injection check here: there are no documents, tools or hidden data to protect,
-    and the check would block ordinary questions about prompts or XML."""
+    """Rate limit, open or continue the chat, pick the model, store the question and photos,
+    build the prompt. No prompt-injection check here: there are no documents, tools or
+    hidden data to protect, and the check would block ordinary questions about prompts."""
     question = request.question.strip()
-    if not question:
-        raise HTTPException(status_code=422, detail="Question cannot be blank")
+    if not question and not request.images:
+        raise HTTPException(status_code=422, detail="Type a message or attach a photo")
+    if any(len(image) > general.MAX_IMAGE_BYTES * 4 // 3 + 100 for image in request.images):
+        raise HTTPException(status_code=413, detail="A photo is larger than 8 MB.")
+    question = question or general.PHOTO_ONLY_QUESTION
     client_id = http_request.client.host if http_request.client else "unknown"
     wait = safety.check_rate_limit(client_id)
     if wait is not None:
         raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
                             detail=f"Too many questions. Please wait {wait} seconds and try again.")
+    session = None
     if request.session_id:
         session = db.get(models.ChatSession, request.session_id)
         if session is None or session.mode != "general":
             raise HTTPException(status_code=404, detail="Chat not found")
-    else:
-        session = models.ChatSession(document_id=None, mode="general", title=question[:80])
+    rows = []
+    if session is not None:
+        rows = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id)
+                .order_by(models.ChatMessage.id.desc()).limit(general.GENERAL_HISTORY_MESSAGES).all())
+        rows.reverse()
+    photo_rows = [i for i, row in enumerate(rows) if row.images_json]
+    try:
+        model, switched = general.choose_model(request.model, session.model if session else None,
+                                               bool(request.images or photo_rows))
+        stored = [general.store_image(image, storage_path) for image in request.images]
+    except general.ChatInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if session is None:
+        title = question[:80] if request.question.strip() else "📷 Photo"
+        session = models.ChatSession(document_id=None, mode="general", title=title)
         db.add(session)
-        db.commit()
-    rows = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id)
-            .order_by(models.ChatMessage.id.desc()).limit(general.GENERAL_HISTORY_MESSAGES).all())
-    history = [(row.role, row.content) for row in reversed(rows)]
-    save_message(db, session, "user", question)
-    return PreparedAnswer(session, Plan(search_query=question), [], general.build_messages(question, history))
+    if request.model:
+        session.model = request.model
+    db.commit()
+    history = [(row.role, row.content) for row in rows]
+    history_images = {}
+    if photo_rows and not request.images:
+        # Follow-up about an earlier photo: send the latest one again.
+        last = photo_rows[-1]
+        loaded = [general.load_image_b64(n, storage_path) for n in json.loads(rows[last].images_json)]
+        history_images[last] = [b for b in loaded if b]
+    message = models.ChatMessage(session_id=session.id, role="user", content=question,
+                                 images_json=json.dumps([name for name, _ in stored]) if stored else None)
+    session.updated_at = datetime.now(timezone.utc)
+    db.add(message)
+    db.commit()
+    messages = general.build_messages(question, history, model, images=[b64 for _, b64 in stored],
+                                      history_images=history_images)
+    return PreparedAnswer(session, Plan(search_query=question), [], messages, model=model, switched_to_vision=switched)
+
+
+@app.get("/chat/models")
+def chat_models():
+    """Installed Ollama chat models for the Just chat model menu."""
+    try:
+        models_list = general.list_models()
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=503, detail="Could not reach local Ollama.") from exc
+    return {"default": OLLAMA_MODEL, "vision_model": general.VISION_MODEL, "models": models_list}
+
+
+@app.get("/chat/images/{name}")
+def chat_image(name: str):
+    if not general.IMAGE_NAME_RE.match(name):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    path = os.path.join(general.images_dir(storage_path), name)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 def general_tokens(prepared: PreparedAnswer, stats: dict):
     stats["started_ns"] = time.time_ns()
-    yield from stream_chat_tokens(prepared.messages, stats, temperature=general.GENERAL_TEMPERATURE)
+    yield from stream_chat_tokens(prepared.messages, stats, temperature=general.GENERAL_TEMPERATURE, model=prepared.model)
 
 
 @app.post("/chat")
@@ -1261,7 +1324,8 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
     except (AssistantError, requests.RequestException) as exc:
         tracing.finish(root, error=exc)
         raise dependency_error(exc) from exc
-    return {"session_id": prepared.session.id, "question": request.question.strip(), "answer": answer}
+    return {"session_id": prepared.session.id, "question": request.question.strip(), "answer": answer,
+            "model": prepared.model, "switched_to_vision": prepared.switched_to_vision}
 
 
 @app.post("/chat/stream")
@@ -1281,7 +1345,8 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
         error: BaseException | None = None
         root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
         try:
-            yield sse("meta", {"session_id": prepared.session.id, "sources": [], "mode": "general"})
+            yield sse("meta", {"session_id": prepared.session.id, "sources": [], "mode": "general",
+                               "model": prepared.model, "switched_to_vision": prepared.switched_to_vision})
             for token in general_tokens(prepared, stats):
                 parts.append(token)
                 yield sse("token", {"text": token})

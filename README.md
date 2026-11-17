@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.0.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.1.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -103,6 +103,10 @@ The app opens on **💬 Chat**, laid out like a messaging app: bubbles, answers 
 
 The chat opens on **Just chat**: ask the local model anything (explanations, writing, ideas, code) without uploading or choosing a document, like a regular chat assistant. It remembers the conversation (the last 12 messages), answers in Markdown, and accepts questions up to 4,000 characters, so you can paste code. It runs on the same model as the document chat (`OLLAMA_MODEL`) and, in this mode, can't see your documents or the internet: switch to **This document** or **All documents** for answers that cite your files. These chats are saved and listed separately. API: `POST /chat` and `POST /chat/stream` with `{"question": ..., "session_id": ...}`, and `GET /chat/sessions?q=`. Settings: `GENERAL_HISTORY_MESSAGES`, `GENERAL_HISTORY_CHARS`, `GENERAL_TEMPERATURE` (default 0.5).
 
+### Choosing the model and sending photos
+
+The menu next to **Export** picks which installed Ollama model answers this chat (📷 marks models that can see photos); a chat remembers its model, and new chats start with the one you used last. To install another free model, run `ollama pull <name>` and reload the page. Press **📎** to attach up to 3 photos, or **📷** on a phone to take one; they are sent with your next message (you can send a photo with no text). If the chosen model can't see, the photo goes to the vision model (`VISION_MODEL`, default `qwen2.5vl:3b`) and the answer says so. Photos are shrunk to 1600 px and their metadata (such as GPS location) is removed before they are stored; deleting the chat deletes them. API: `GET /chat/models`; `POST /chat` and `/chat/stream` take `model` and `images` (base64).
+
 ## Managing chats
 
 Past chats are listed beside the conversation, newest first, with their date and message count. **Search chats** matches chat names and the text of every message. Hover a chat to rename it (✎) or delete it (×; asks first, cannot be undone). The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}` and `DELETE /sessions/{id}`.
@@ -169,6 +173,8 @@ The script finds the PC's Wi-Fi address, creates a password (`LAN_PASSWORD` in `
    `New-NetFirewallRule -DisplayName "Little Agent Lab (phone)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private`
 2. Make sure your Wi-Fi is set to a **Private** network in Windows settings.
 3. On the phone, open the address, sign in as `lab` with the password from `.env`. To avoid the certificate warning, install `little-agent-lab-root.crt` on the phone (iOS: AirDrop or email it, install the profile, then enable it under Settings > General > About > Certificate Trust Settings; Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate).
+
+**Install it as an app:** once the certificate is installed on the phone (step 3), open the address in Chrome and choose **⋮ > Add to Home screen > Install** (iPhone: Safari **Share > Add to Home Screen**). It then opens full screen with its own icon. If your PC is off or out of reach, it shows a clear message instead of a browser error. Nothing private is stored on the phone: chats and documents always come from your PC.
 
 To change the password, edit `LAN_PASSWORD` in `.env` and run the script again. Turn phone access off with `.\scripts\enable-phone.ps1 -Disable`. `-LocalOnly` starts the gateway on this PC only, for testing. Through the gateway the page calls the API at `/api` on the same address, so answers still stream and voice works (browsers allow the microphone only over HTTPS). Don't forward port 8443 on your router: the gateway is meant for your home network, not the internet.
 

@@ -3,11 +3,16 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
-## [Unreleased]
+## [1.1.0] - 2026-11-17
+
+Chat-first: talk to your local model like a messaging app, on your PC or your phone.
 
 ### Added
+- **Install on your phone** as an app (a PWA): own icon, full screen, a clear "can't reach your PC" screen when it is off. Nothing private is cached on the phone.
+- **Photos in Just chat**: attach from the gallery (📎) or take one with the camera (📷). Photos go to the local vision model (qwen2.5vl) when the chosen model can't see, are shrunk and stripped of metadata (such as location), and follow-up questions can refer to them.
+- **Pick the model per chat**: a menu of the installed Ollama models (📷 marks ones that can see photos); each chat remembers its model.
 - **Just chat**: talk to the local model directly, without uploading or choosing a document. It is the default tab, keeps the conversation, accepts long questions (code) and has its own searchable chat list.
-- Chat is the home screen, laid out like a messaging app: bubbles, a typing indicator, answers streaming word by word and the message box pinned to the bottom. Uploads, insights and spreadsheets moved to a **Documents & data** tab.
+- Chat is the home screen, laid out like a messaging app: bubbles, a typing indicator, answers streaming word by word and the message box pinned to the bottom. Uploads and insights moved to the **📄 Documents** tab and spreadsheets to **▦ Data**.
 - **📎 Attach** in the message box: PDFs are uploaded and read, then the chat switches to them; spreadsheets are added for analysis.
 - Phones: past chats behind a ☰ button, a compact top bar and no zoom-in when typing.
 - Compact layout: three tabs (💬 Chat, 📄 Documents, ▦ Data) so one section shows at a time; no banner; a slim one-line upload bar; insights in sections that start closed; one line per document with Open, Chat, Rename and Delete in a ⋮ menu.
@@ -44,4 +49,5 @@ The first release: a private, local AI assistant for documents and spreadsheets.
 - A watchdog that repairs a frozen WSL/Docker after Windows standby; a worker heartbeat so long jobs show as "busy", not "down".
 - Tracing with Phoenix (OpenTelemetry), an evaluation set, and tests on GitHub Actions (API, sandbox, backup tool and frontend type check).
 
+[1.1.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.1.0
 [1.0.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.0.0

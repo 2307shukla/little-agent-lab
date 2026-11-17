@@ -14,7 +14,10 @@
 {$LAN_HOST:localhost}:8443 {
 	tls internal
 
-	basic_auth {
+	# Phones fetch the app manifest, icons and service worker without the login, so these
+	# public, non-private files are served without it. Everything else needs the password.
+	@protected not path /manifest.webmanifest /sw.js /icon-192.png /icon-512.png /icon-maskable-512.png /apple-touch-icon.png /favicon.png
+	basic_auth @protected {
 		{$LAN_USER:lab} {$LAN_PASSWORD_HASH}
 	}
 
