@@ -188,6 +188,66 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 
 Save a file in `frontend/app` and the page at <http://localhost:3000> reloads. Return to the production build with `docker compose up -d --build frontend`.
 
+## Operations cheat sheet
+
+Run these in PowerShell from the project folder (`cd C:\Users\abhij\Project\little-agent-lab`).
+
+**Health and status**
+
+```powershell
+curl.exe http://localhost:8000/status          # every service in one call (the status bar uses this)
+curl.exe http://localhost:8000/health
+curl.exe http://localhost:6333/healthz          # Qdrant (note: /healthz, not /health)
+curl.exe http://localhost:6333/collections/little_agent_lab_chunks
+```
+
+API docs: <http://localhost:8000/docs> (Swagger) and <http://localhost:8000/redoc>. Traces: <http://localhost:6006> (Phoenix).
+
+**Database (Postgres)**
+
+```powershell
+docker compose exec db psql -U lab -d little_agent_lab     # user "lab", database "little_agent_lab"
+```
+
+For backups use `.\scripts\backup.ps1` (see Backups), not a manual `pg_dump`. It also covers the vectors and uploaded files, and it encrypts and verifies everything.
+
+**Logs and resources**
+
+```powershell
+docker compose ps
+docker compose logs -f api worker               # follow the API and background worker
+docker compose logs --tail 100 sandbox
+docker stats --no-stream
+```
+
+**When something breaks**, in this order:
+
+1. Open the status bar in the app, or run `curl.exe http://localhost:8000/status`, to see which part is down.
+2. `docker compose logs --tail 100 <service>` to read the error.
+3. `docker compose restart <service>`.
+4. `docker compose up -d --build` after code changes.
+5. If Docker itself hangs (commands never return): end **Docker Desktop** in Task Manager, run `wsl --shutdown`, then start Docker Desktop again.
+6. Check `.env`.
+
+> ⚠️ **Never run `docker compose down -v`.** The `-v` deletes the volumes, which means **your database, chats, search index and cached models are gone**. Uploaded files in `data/` survive, but nothing else does. `docker compose down` (without `-v`) is safe. If you ever need a clean start, run `.\scripts\backup.ps1` first.
+
+**Git**
+
+```powershell
+git status
+git add -A
+git commit -m "what changed"
+git push                      # GitHub runs all tests automatically; see the badge at the top
+git switch -c feature/name    # a branch for bigger changes
+```
+
+**Security checklist**
+
+- `.env` is in `.gitignore` and was never pushed (checked when the repo was created).
+- No secrets in code: the backup passphrase, SearXNG secret and optional S3 and webhook keys come from `.env`.
+- Every port listens on `127.0.0.1` only, so other devices on your network cannot reach the app.
+- Model-written code runs only in the locked-down sandbox.
+
 ## Run the tests
 
 The unit tests use SQLite and stub out Ollama and Qdrant, so the stack does not need to be running. Run them inside the API image, which already has every dependency:
