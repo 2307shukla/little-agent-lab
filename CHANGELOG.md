@@ -3,7 +3,9 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
-## [Unreleased]
+## [1.2.0] - 2026-11-17
+
+Better chatting: regenerate and edit, highlighted code, custom instructions, faster answers and a proper phone login.
 
 ### Added
 - **Regenerate and edit** in Just chat: ↻ answers the last question again; ✎ on your last question edits it and gets a new answer. **👍 / 👎** on every answer.
@@ -66,5 +68,6 @@ The first release: a private, local AI assistant for documents and spreadsheets.
 - A watchdog that repairs a frozen WSL/Docker after Windows standby; a worker heartbeat so long jobs show as "busy", not "down".
 - Tracing with Phoenix (OpenTelemetry), an evaluation set, and tests on GitHub Actions (API, sandbox, backup tool and frontend type check).
 
+[1.2.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.2.0
 [1.1.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.1.0
 [1.0.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.0.0
