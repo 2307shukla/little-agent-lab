@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
+The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
+
+## [1.0.0] - 2026-11-17
+
+The first release: a private, local AI assistant for documents and spreadsheets.
+
+### Documents and chat
+- Upload PDFs (text, scanned pages through OCR, and charts through a local vision model), several at once.
+- Background insights per document: a three-sentence summary, key facts, people, amounts and a timeline.
+- Chat with one document or across all or selected documents. Answers stream word by word, remember the conversation and cite the file and page; source badges open the PDF at that page.
+- Hybrid retrieval: multi-query BM25 and vector search fused with reciprocal rank fusion, cross-encoder reranking and sentence-level compression.
+- Manage chats: a searchable chat list beside the conversation (names and message text), with rename and delete.
+- Rename and delete documents and spreadsheets; deleting removes vectors, chunks, insights, chats, cached answers and the file.
+- Copy answers, export a chat as Markdown, dark mode, and a status bar with the health of every service.
+
+### Spreadsheets
+- Ask questions about CSV and Excel files: the model writes pandas code that runs in a locked-down sandbox (no network, read-only, no capabilities, non-root, resource limits), with one automatic repair attempt.
+
+### Optional extras
+- Voice: local speech-to-text (faster-whisper) and text-to-speech (Kokoro), off by default.
+- Web search fallback through a local SearXNG, used only when the documents clearly don't answer.
+- Phone access: an HTTPS gateway (Caddy) with a login for using the app on your home Wi-Fi, off by default.
+
+### Reliability and safety
+- Rate limiting, a prompt-injection guardrail and a semantic answer cache.
+- Encrypted (AES-256-GCM), incremental backups with an automated restore test, a nightly scheduled task, failure logging and optional webhook alerts.
+- Database schema managed with Alembic migrations.
+- A watchdog that repairs a frozen WSL/Docker after Windows standby; a worker heartbeat so long jobs show as "busy", not "down".
+- Tracing with Phoenix (OpenTelemetry), an evaluation set, and tests on GitHub Actions (API, sandbox, backup tool and frontend type check).
+
+[1.0.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.0.0

@@ -9,7 +9,9 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Upload PDFs** and get a summary and insights (key facts, people, amounts, a timeline). Text, scans (OCR) and charts (a vision model) are all read.
 - **Chat with one PDF or across all of them.** Answers stream in word by word, remember the conversation, and cite the file and page.
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
-- **Optional extras:** voice (speak questions, hear answers) and a web search fallback.
+- **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
+
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.0.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -94,6 +96,10 @@ Measured on this project's evaluation set (14 questions, Snapdragon X, 16 GB RAM
 
 `llama3.1:8b` is the default: it reads documents more carefully (for example, it identifies an invoice's issuer from an unlabeled header) and supports tool calling, which `llama3:8b` does not. 70B models need roughly 40 GB of RAM. To switch, change `OLLAMA_MODEL` in `docker-compose.yml`, run `ollama pull <model>`, then `docker compose up -d api worker`.
 
+## Managing chats
+
+Past chats are listed beside the conversation, newest first, with their date and message count. **Search chats** matches chat names and the text of every message. Hover a chat to rename it (✎) or delete it (×; asks first, cannot be undone). The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}` and `DELETE /sessions/{id}`.
+
 ## Chat across documents
 
 Switch the chat panel to **All documents** (or click **Ask across all** in Recent documents) to search every processed PDF at once. You can untick files to narrow the search. A chat keeps the set of documents it started with, and workspace chats are saved separately from single-document chats. Answers cite `[file name, Page N]`, and the badges open the right PDF. Identical passages from duplicate uploads are shown once. API: `POST /ask` and `POST /ask/stream` with an optional `document_ids` list, and `GET /workspace/sessions`.
@@ -141,6 +147,23 @@ When your documents don't contain the answer, the app can search the web through
 2. Tick **🌐 Allow web search** under the question box. It only appears while the service runs, and it's off by default.
 
 Even then the web is used only when the documents clearly don't answer. The signal is the reranker's best score: below `WEB_FALLBACK_MAX_SCORE` (default −6.0). On the handbook, answerable questions scored between 4.8 and −4.7 (a reworded one), and unanswerable ones between −7.0 and −8.7. Web results are treated as untrusted text, are never cached, and if the search fails the app falls back to the documents. Set `SEARXNG_SECRET` in `.env` to any long random string.
+
+## Use it from your phone (optional)
+
+The app normally listens only on this PC. To use it from a phone on the same Wi-Fi, an HTTPS gateway ([Caddy](https://caddyserver.com), the `gateway` service in the `phone` profile) puts a login in front of the app and the API:
+
+```powershell
+.\scripts\enable-phone.ps1
+```
+
+The script finds the PC's Wi-Fi address, creates a password (`LAN_PASSWORD` in `.env`; only a bcrypt hash is given to the gateway), starts the gateway at `https://<PC address>:8443` and saves its root certificate to `certs\little-agent-lab-root.crt`. It never prints the password. Then:
+
+1. Allow the port on **private** networks only, in an administrator PowerShell (the script prints this when the rule is missing):
+   `New-NetFirewallRule -DisplayName "Little Agent Lab (phone)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private`
+2. Make sure your Wi-Fi is set to a **Private** network in Windows settings.
+3. On the phone, open the address, sign in as `lab` with the password from `.env`. To avoid the certificate warning, install `little-agent-lab-root.crt` on the phone (iOS: AirDrop or email it, install the profile, then enable it under Settings > General > About > Certificate Trust Settings; Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate).
+
+To change the password, edit `LAN_PASSWORD` in `.env` and run the script again. Turn phone access off with `.\scripts\enable-phone.ps1 -Disable`. `-LocalOnly` starts the gateway on this PC only, for testing. Through the gateway the page calls the API at `/api` on the same address, so answers still stream and voice works (browsers allow the microphone only over HTTPS). Don't forward port 8443 on your router: the gateway is meant for your home network, not the internet.
 
 ## Voice
 

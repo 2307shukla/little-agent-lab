@@ -27,6 +27,7 @@ from . import datasets, figures, insights, migrations, models, reranker, safety,
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
+from .version import VERSION
 from .retrieval import Passage, bm25_rank, reciprocal_rank_fusion
 
 load_dotenv()
@@ -197,7 +198,7 @@ def get_db():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "reranker": reranker.status(), "tracing": bool(tracing.PHOENIX_ENDPOINT),
+    return {"status": "ok", "version": VERSION, "reranker": reranker.status(), "tracing": bool(tracing.PHOENIX_ENDPOINT),
             "voice": voice.status(probe=False)}
 
 
@@ -240,7 +241,7 @@ def backups_status():
 @app.get("/status")
 def system_status():
     """Health of every service, for the status bar."""
-    return status.system_status(backups_status())
+    return {**status.system_status(backups_status()), "version": VERSION}
 
 
 # --- Voice ------------------------------------------------------------------------
@@ -837,23 +838,70 @@ def document_list_tool(db: Session) -> str:
     })
 
 
-def session_rows(sessions: list[models.ChatSession]) -> list[dict]:
+def session_rows(sessions: list[models.ChatSession], db: Session) -> list[dict]:
+    counts = {}
+    if sessions:
+        from sqlalchemy import func
+        counts = dict(db.query(models.ChatMessage.session_id, func.count(models.ChatMessage.id))
+                      .filter(models.ChatMessage.session_id.in_([s.id for s in sessions]))
+                      .group_by(models.ChatMessage.session_id).all())
     return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
+             "message_count": counts.get(s.id, 0),
              "document_ids": json.loads(s.document_ids) if s.document_ids else None} for s in sessions]
 
 
+SESSION_LIST_LIMIT = 50
+
+
+def search_sessions(query, q: str | None, db: Session) -> list[dict]:
+    """Newest first. q matches the chat title or any message in it (case-insensitive)."""
+    q = (q or "").strip()[:100]
+    if q:
+        pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        in_messages = (db.query(models.ChatMessage.session_id)
+                       .filter(models.ChatMessage.content.ilike(pattern, escape="\\")))
+        query = query.filter(or_(models.ChatSession.title.ilike(pattern, escape="\\"),
+                                 models.ChatSession.id.in_(in_messages)))
+    sessions = query.order_by(models.ChatSession.updated_at.desc()).limit(SESSION_LIST_LIMIT).all()
+    return session_rows(sessions, db)
+
+
 @app.get("/documents/{document_id}/sessions")
-def list_sessions(document_id: int, db: Session = Depends(get_db)):
-    sessions = (db.query(models.ChatSession).filter(models.ChatSession.document_id == document_id)
-                .order_by(models.ChatSession.updated_at.desc()).limit(30).all())
-    return session_rows(sessions)
+def list_sessions(document_id: int, q: str | None = None, db: Session = Depends(get_db)):
+    return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.document_id == document_id), q, db)
 
 
 @app.get("/workspace/sessions")
-def list_workspace_sessions(db: Session = Depends(get_db)):
-    sessions = (db.query(models.ChatSession).filter(models.ChatSession.document_id.is_(None))
-                .order_by(models.ChatSession.updated_at.desc()).limit(30).all())
-    return session_rows(sessions)
+def list_workspace_sessions(q: str | None = None, db: Session = Depends(get_db)):
+    return search_sessions(db.query(models.ChatSession).filter(models.ChatSession.document_id.is_(None)), q, db)
+
+
+class SessionRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+@app.patch("/sessions/{session_id}")
+def rename_session(session_id: str, request: SessionRenameRequest, db: Session = Depends(get_db)):
+    session = db.get(models.ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+    title = " ".join(request.title.split())
+    if not title:
+        raise HTTPException(status_code=422, detail="The chat name cannot be empty")
+    session.title = title
+    db.commit()
+    return session_rows([session], db)[0]
+
+
+@app.delete("/sessions/{session_id}", status_code=204)
+def delete_session(session_id: str, db: Session = Depends(get_db)):
+    session = db.get(models.ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+    db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session_id).delete(synchronize_session=False)
+    db.delete(session)
+    db.commit()
+    return Response(status_code=204)
 
 
 @app.get("/sessions/{session_id}/messages")

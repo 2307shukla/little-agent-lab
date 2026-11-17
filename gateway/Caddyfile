@@ -1,0 +1,36 @@
+# HTTPS gateway for using the app from a phone on your home Wi-Fi (compose profile "phone").
+# One address serves the web app and, under /api, the API. Everything needs the login.
+# The certificate comes from Caddy's own local certificate authority: install
+# certs\little-agent-lab-root.crt on the phone once, or accept the browser warning.
+{
+	admin off
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+{$LAN_HOST:localhost}:8443 {
+	tls internal
+
+	basic_auth {
+		{$LAN_USER:lab} {$LAN_PASSWORD_HASH}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:8000 {
+			# Stream answers token by token (Server-Sent Events) instead of buffering.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

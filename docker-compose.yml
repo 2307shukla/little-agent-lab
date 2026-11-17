@@ -205,6 +205,24 @@ services:
     volumes:
       - phoenix_data:/phoenix
 
+  # Opt-in HTTPS gateway with a login, for using the app from a phone on the same Wi-Fi.
+  # Set up and start with .\scripts\enable-phone.ps1 (never started by a plain "up").
+  gateway:
+    image: caddy:2.10-alpine
+    profiles: ["phone"]
+    depends_on: [api, frontend]
+    environment:
+      LAN_HOST: ${LAN_HOST:-localhost}
+      LAN_USER: ${LAN_USER:-lab}
+      # Empty means Caddy refuses to start: the gateway never runs without a password.
+      LAN_PASSWORD_HASH: ${LAN_PASSWORD_HASH:-}
+    ports:
+      - "${LAN_BIND:-0.0.0.0}:8443:8443"
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - gateway_data:/data
+    restart: unless-stopped
+
 networks:
   default:
   sandbox_net:
@@ -217,3 +235,4 @@ volumes:
   model_cache:
   phoenix_data:
   speech_models:
+  gateway_data:

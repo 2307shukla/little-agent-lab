@@ -3,7 +3,9 @@
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Markdown from "./Markdown";
 
-const API = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+const BUILD_API = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+// Opened through the HTTPS gateway (e.g. from a phone): the API is on the same address under /api.
+const API = typeof window !== "undefined" && window.location.protocol === "https:" ? "/api" : BUILD_API;
 type DocumentResult = {
   document_id: number;
   filename: string;
@@ -32,14 +34,14 @@ type ChatMessage = {
   pending?: boolean;
   error?: string;
 };
-type SessionRow = { session_id: string; title: string; updated_at: string; document_ids?: number[] | null };
+type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null };
 type ChatScope = "document" | "workspace";
 type QueueItem = { id: string; name: string; kind: "pdf" | "sheet" | "other"; status: "waiting" | "uploading" | "queued" | "done" | "error"; message?: string };
 type Theme = "system" | "light" | "dark";
 const isPdf = (f: File) => f.name.toLowerCase().endsWith(".pdf");
 const isSheet = (f: File) => /\.(csv|tsv|xlsx|xlsm)$/i.test(f.name);
 type ServiceState = { state: "ok" | "warn" | "down" | "off"; detail: string };
-type SystemStatus = { overall: "ok" | "warn" | "down"; services: Record<string, ServiceState> };
+type SystemStatus = { overall: "ok" | "warn" | "down"; services: Record<string, ServiceState>; version?: string };
 const SERVICE_LABELS: Record<string, string> = {
   ollama: "AI model (Ollama)", database: "Database", vectors: "Vector search", redis: "Redis",
   worker: "Background worker", reranker: "Reranker", sandbox: "Spreadsheet sandbox",
@@ -103,6 +105,10 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [chatQuery, setChatQuery] = useState("");
+  const chatQueryRef = useRef("");
+  const [renamingChat, setRenamingChat] = useState<string | null>(null);
+  const [chatTitleDraft, setChatTitleDraft] = useState("");
   // "document": chat with the selected PDF. "workspace": ask across several PDFs at once.
   const [chatScope, setChatScope] = useState<ChatScope>("document");
   const [workspaceIds, setWorkspaceIds] = useState<number[] | null>(null); // null = all processed documents
@@ -398,6 +404,9 @@ export default function Home() {
     setMessages([]);
     setSessionId(null);
     setSessions([]);
+    setChatQuery("");
+    chatQueryRef.current = "";
+    setRenamingChat(null);
     setAskError("");
   }, []);
 
@@ -412,13 +421,16 @@ export default function Home() {
 
   const loadSessions = useCallback(async (target: number | "workspace", openLatest: boolean) => {
     try {
-      const response = await fetch(target === "workspace" ? `${API}/workspace/sessions` : `${API}/documents/${target}/sessions`);
+      const query = chatQueryRef.current.trim();
+      const base = target === "workspace" ? `${API}/workspace/sessions` : `${API}/documents/${target}/sessions`;
+      const response = await fetch(query ? `${base}?q=${encodeURIComponent(query)}` : base);
       if (!response.ok) return;
       const rows: SessionRow[] = await response.json();
       if (target === "workspace" ? chatScopeRef.current !== "workspace"
         : chatScopeRef.current !== "document" || activeDocumentRef.current !== target) return;
+      if (query !== chatQueryRef.current.trim()) return; // a newer search is on its way
       setSessions(rows);
-      if (openLatest && rows.length) {
+      if (openLatest && rows.length && !query) {
         if (target === "workspace") setWorkspaceIds(rows[0].document_ids ?? null);
         await loadSession(rows[0].session_id);
       }
@@ -743,6 +755,43 @@ export default function Home() {
     void loadSession(id);
   }
 
+  const chatTarget = (): number | "workspace" | null => chatScope === "workspace" ? "workspace" : selectedId;
+
+  useEffect(() => {
+    chatQueryRef.current = chatQuery;
+    const target = chatScope === "workspace" ? "workspace" : selectedId;
+    if (target === null) return;
+    const timer = setTimeout(() => void loadSessions(target, false), 250);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatQuery]);
+
+  function startRenameChat(row: SessionRow) {
+    setRenamingChat(row.session_id);
+    setChatTitleDraft(row.title);
+  }
+
+  async function saveChatTitle(id: string) {
+    const title = chatTitleDraft.trim();
+    setRenamingChat(null);
+    const current = sessions.find((row) => row.session_id === id);
+    if (!title || title === current?.title) return;
+    setSessions((rows) => rows.map((row) => row.session_id === id ? { ...row, title } : row));
+    const response = await fetch(`${API}/sessions/${id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
+    });
+    const target = chatTarget();
+    if (!response.ok && target !== null) void loadSessions(target, false);
+  }
+
+  async function deleteChat(row: SessionRow) {
+    if (!window.confirm(`Delete the chat "${row.title}"?\n\nIts ${row.message_count ?? ""} messages are removed. This cannot be undone.`)) return;
+    const response = await fetch(`${API}/sessions/${row.session_id}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) { setAskError("Could not delete that chat. Please try again."); return; }
+    setSessions((rows) => rows.filter((r) => r.session_id !== row.session_id));
+    if (row.session_id === sessionId) newChat();
+  }
+
   async function retryProcessing() {
     if (!selectedId || busy) return;
     setError("");
@@ -921,16 +970,40 @@ export default function Home() {
               </div>
             </div>
             <div className="chat-controls">
-              {sessions.length > 0 && (
-                <select aria-label="Previous chats" value={sessionId ?? ""} onChange={(event) => selectSession(event.target.value)} disabled={asking}>
-                  <option value="">New chat</option>
-                  {sessions.map((s) => <option key={s.session_id} value={s.session_id}>{s.title}</option>)}
-                </select>
-              )}
               <button className="ghost-button" type="button" onClick={exportChat} disabled={asking || messages.length === 0} title="Download this chat as Markdown">⤓ Export</button>
               <button className="ghost-button" type="button" onClick={newChat} disabled={asking || (!sessionId && messages.length === 0)}>+ New chat</button>
             </div>
           </div>
+          <div className="chat-layout">
+          <aside className="chat-list" aria-label="Your chats">
+            <input className="chat-search" type="search" value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search chats…" aria-label="Search chats" maxLength={100} />
+            {sessions.length === 0 ? (
+              <p className="chat-list-empty">{chatQuery.trim() ? "No chats match." : "No chats yet. Your conversations appear here."}</p>
+            ) : (
+              <ul>
+                {sessions.map((s) => (
+                  <li key={s.session_id} className={s.session_id === sessionId ? "active" : ""}>
+                    {renamingChat === s.session_id ? (
+                      <input className="chat-rename" autoFocus value={chatTitleDraft} maxLength={200} aria-label="Chat name"
+                        onChange={(event) => setChatTitleDraft(event.target.value)}
+                        onBlur={() => void saveChatTitle(s.session_id)}
+                        onKeyDown={(event) => { if (event.key === "Enter") void saveChatTitle(s.session_id); if (event.key === "Escape") setRenamingChat(null); }} />
+                    ) : (
+                      <button type="button" className="chat-open" onClick={() => selectSession(s.session_id)} disabled={asking} title={s.title}>
+                        <span className="chat-title">{s.title}</span>
+                        <span className="chat-meta">{new Date(s.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{s.message_count ? ` · ${s.message_count} msgs` : ""}</span>
+                      </button>
+                    )}
+                    <span className="chat-actions">
+                      <button type="button" onClick={() => startRenameChat(s)} disabled={asking} aria-label={`Rename chat ${s.title}`} title="Rename">✎</button>
+                      <button type="button" onClick={() => void deleteChat(s)} disabled={asking} aria-label={`Delete chat ${s.title}`} title="Delete">×</button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+          <div className="chat-main">
           {chatScope === "workspace" && (
             <div className="scope-docs">
               <span className="step">{sessionId ? "THIS CHAT SEARCHES" : "SEARCHING"} · {(workspaceIds ?? completedDocuments.map((d) => d.document_id)).length} OF {completedDocuments.length} DOCUMENTS</span>
@@ -1013,6 +1086,8 @@ export default function Home() {
           {transcribing && <p className="voice-hint">Transcribing your question locally…</p>}
           {voiceError && <p className="ask-error" role="alert">{voiceError}</p>}
           {askError && <p className="ask-error" role="alert">{askError}</p>}
+          </div>
+          </div>
         </section>
       )}
       <section className="panel data-panel" aria-label="Spreadsheet analysis">
@@ -1111,7 +1186,7 @@ export default function Home() {
           </div>
         )}
       </section>
-      <footer><span>LITTLE AGENT LAB</span><span>Local tools. Small experiments. Useful results.</span></footer>
+      <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>
     </main>
   );
 }
