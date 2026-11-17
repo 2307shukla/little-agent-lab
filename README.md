@@ -247,7 +247,7 @@ docker stats --no-stream
 2. `docker compose logs --tail 100 <service>` to read the error.
 3. `docker compose restart <service>`.
 4. `docker compose up -d --build` after code changes.
-5. If Docker itself hangs (commands never return): end **Docker Desktop** in Task Manager, run `wsl --shutdown`, then start Docker Desktop again.
+5. If Docker itself hangs (commands never return), WSL is usually frozen. On this laptop that happens after Windows Modern Standby (sleep with the screen off). The **watchdog** repairs it automatically: install it once in an *administrator* PowerShell with `.\scripts\install-watchdog.ps1`. It checks on every wake from standby, at logon and every 10 minutes. When WSL is frozen it kills `wslservice`, runs `wsl --shutdown`, restarts Docker Desktop and starts the app again; repairs are logged in `logs\watchdog.log`. Run `.\scripts\wsl-watchdog.ps1 -CheckOnly` to see the current health. To fix it by hand, run `taskkill /F /IM wslservice.exe` and then `wsl --shutdown` in an admin PowerShell, then start Docker Desktop.
 6. Check `.env`.
 
 > ⚠️ **Never run `docker compose down -v`.** The `-v` deletes the volumes, which means **your database, chats, search index and cached models are gone**. Uploaded files in `data/` survive, but nothing else does. `docker compose down` (without `-v`) is safe. If you ever need a clean start, run `.\scripts\backup.ps1` first.
