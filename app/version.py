@@ -1,3 +1,3 @@
 """The app's version. Bump it together with a new section at the top of CHANGELOG.md."""
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"

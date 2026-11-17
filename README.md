@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.6.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.7.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 

@@ -3,6 +3,17 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.7.0] - 2026-11-18
+
+Organize documents with collections and tags.
+
+### Added
+- **Document Collections**: Create named groups of documents with optional descriptions; organize related documents together.
+- **Document Tags**: Add reusable labels to documents for quick filtering and categorization.
+- **Collection Management**: REST API endpoints for creating, updating, deleting collections and managing document membership.
+- **Tag Management**: REST API endpoints for creating, deleting tags and attaching them to documents.
+- **Comprehensive tests**: 18 new tests covering all CRUD operations for collections and tags.
+
 ## [1.6.0] - 2026-11-18
 
 A better message box for code, and richer answers.
@@ -126,6 +137,11 @@ The first release: a private, local AI assistant for documents and spreadsheets.
 - A watchdog that repairs a frozen WSL/Docker after Windows standby; a worker heartbeat so long jobs show as "busy", not "down".
 - Tracing with Phoenix (OpenTelemetry), an evaluation set, and tests on GitHub Actions (API, sandbox, backup tool and frontend type check).
 
+[1.7.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.7.0
+[1.6.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.6.0
+[1.5.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.5.0
+[1.4.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.4.0
+[1.3.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.3.0
 [1.2.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.2.0
 [1.1.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.1.0
 [1.0.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.0.0
