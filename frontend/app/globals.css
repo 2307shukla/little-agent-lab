@@ -321,6 +321,17 @@
 .modal-row{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
 .modal-row .modal-count{font:11px Consolas,monospace;color:var(--muted);margin-right:auto}
 .modal-error{font-size:12px;color:#c0603e}.modal-ok{font-size:12px;color:#5aa33f}
-.modal .ask-button{min-height:34px;height:34px;padding:0 16px;border-radius:8px}
+.memory-note{font-size:12px;color:var(--muted,#5d6b64);background:var(--surface-2,#f4f8ef);border-radius:8px;padding:5px 9px;margin-bottom:8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.memory-note.warn{color:#9a5a2c;background:#fbf1e7}
+.memory-note button{border:0;background:none;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;padding:0}
+.memory-add{display:flex;gap:8px;margin-bottom:10px}
+.memory-add input{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:14px 'Segoe UI',Arial,sans-serif;background:var(--surface-2,#fbfcf9);color:var(--ink)}
+.memory-list{list-style:none;margin:0;padding:0;max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.memory-list li{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:6px 6px 6px 10px;font-size:13px}
+.memory-list li span{flex:1;min-width:0;overflow-wrap:anywhere}
+.data-sessions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px}
+.doc-chip.data-session{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;cursor:default}
+.doc-chip.data-session button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:3px 0;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-chip.data-session .chip-x{padding:3px 4px;opacity:.6}.doc-chip.data-session .chip-x:hover{opacity:1}.modal .ask-button{min-height:34px;height:34px;padding:0 16px;border-radius:8px}
 @media(max-width:600px){.hide-narrow{display:none}.edit-question{left:auto;right:4px;top:-12px;transform:none}.md-codeblock pre{font-size:12px}}
 @media(max-width:600px){.ask-panel .chat-controls{flex-wrap:nowrap;gap:6px}.ask-panel .chat-controls .ghost-button{padding:0 11px;font-size:15px}.ask-panel .chat-controls .model-select{flex:1;min-width:0;max-width:none}}

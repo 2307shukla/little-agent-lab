@@ -42,6 +42,8 @@ function Invoke-Native([string]$Exe, [string]$Arguments, [int]$Seconds) {
     try {
         $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -NoNewWindow -PassThru `
             -RedirectStandardOutput $outFile -RedirectStandardError "$outFile.err" -WorkingDirectory $project
+        # Without reading Handle now, ExitCode stays empty after WaitForExit(timeout) and every check "fails".
+        $null = $p.Handle
         if ($p.WaitForExit($Seconds * 1000)) {
             return @{ done = $true; code = $p.ExitCode; output = (Get-Content $outFile -Raw -ErrorAction SilentlyContinue) }
         }

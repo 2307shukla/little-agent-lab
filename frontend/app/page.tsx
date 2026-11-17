@@ -31,6 +31,8 @@ type ChatMessage = {
   tool?: string | null;
   cached?: boolean;
   web?: boolean;
+  webError?: string | null;
+  memorySaved?: string | null;
   pending?: boolean;
   error?: string;
   images?: string[];   // photo URLs (data: while sending, then /chat/images/...)
@@ -76,6 +78,7 @@ type DatasetRow = { dataset_id: number; filename: string; rows: number };
 type DatasetDetail = DatasetRow & { columns: { name: string; dtype: string }[] };
 type AnalysisResult = { kind: string; rows?: number; columns?: string[]; data: any; text: string };
 type Analysis = { id: string; question: string; answer?: string; code?: string; result?: AnalysisResult; attempts?: number; error?: string; pending?: boolean };
+type Memory = { id: number; text: string; created_at: string };
 type Entity = { name: string; type: string; detail?: string };
 type TimelineEvent = { date: string; event: string; page?: number | null };
 type Insights = {
@@ -158,6 +161,10 @@ export default function Home() {
   const [instructions, setInstructions] = useState("");
   const [instructionsSaved, setInstructionsSaved] = useState("");
   const [instructionsState, setInstructionsState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [memories, setMemories] = useState<Memory[]>([]);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [memoryError, setMemoryError] = useState("");
   useEffect(() => {
     try { setChatModel(localStorage.getItem(MODEL_KEY) ?? ""); } catch { /* storage may be blocked */ }
     fetch(`${API}/chat/models`).then((r) => (r.ok ? r.json() : null)).then((body) => {
@@ -271,14 +278,54 @@ export default function Home() {
   const [dataBusy, setDataBusy] = useState(false);
   const [dataError, setDataError] = useState("");
   const dataInputRef = useRef<HTMLInputElement>(null);
+  const [dataSessionId, setDataSessionId] = useState<string | null>(null);
+  const [dataSessions, setDataSessions] = useState<SessionRow[]>([]);
+
+  const openDataSession = useCallback(async (id: string) => {
+    const response = await fetch(`${API}/sessions/${id}/messages`);
+    if (!response.ok) return;
+    const rows: { id: number; role: string; content: string; analysis?: { code: string; result: AnalysisResult; attempts: number } | null }[] = await response.json();
+    const items: Analysis[] = [];
+    for (const row of rows) {
+      if (row.role === "user") items.push({ id: `saved-${row.id}`, question: row.content });
+      else if (items.length) Object.assign(items[items.length - 1], { answer: row.content, code: row.analysis?.code, result: row.analysis?.result, attempts: row.analysis?.attempts });
+    }
+    setAnalyses(items);
+    setDataSessionId(id);
+    setDataError("");
+  }, []);
+
+  const loadDataSessions = useCallback(async (datasetId: number, openLatest: boolean) => {
+    const response = await fetch(`${API}/chat/data/sessions?dataset_id=${datasetId}`).catch(() => null);
+    const rows: SessionRow[] = response?.ok ? await response.json() : [];
+    setDataSessions(rows);
+    if (openLatest && rows.length) await openDataSession(rows[0].session_id);
+  }, [openDataSession]);
 
   const openDataset = useCallback(async (datasetId: number) => {
     const response = await fetch(`${API}/datasets/${datasetId}`);
     if (!response.ok) return;
     setDataset(await response.json());
     setAnalyses([]);
+    setDataSessionId(null);
+    setDataSessions([]);
     setDataError("");
-  }, []);
+    await loadDataSessions(datasetId, true);
+  }, [loadDataSessions]);
+
+  function newDataChat() {
+    setAnalyses([]);
+    setDataSessionId(null);
+    setDataError("");
+  }
+
+  async function deleteDataChat(row: SessionRow) {
+    if (!window.confirm(`Delete the chat "${row.title}"?`)) return;
+    const response = await fetch(`${API}/sessions/${row.session_id}`, { method: "DELETE" }).catch(() => null);
+    if (!response?.ok && response?.status !== 404) { setDataError("Could not delete that chat."); return; }
+    setDataSessions((rows) => rows.filter((r) => r.session_id !== row.session_id));
+    if (row.session_id === dataSessionId) newDataChat();
+  }
 
   useEffect(() => {
     fetch(`${API}/datasets`).then((r) => (r.ok ? r.json() : [])).then((rows: DatasetRow[]) => {
@@ -305,6 +352,8 @@ export default function Home() {
       setDatasets((rows) => [payload, ...rows]);
       setDataset(payload);
       setAnalyses([]);
+      setDataSessionId(null);
+      setDataSessions([]);
       return null;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not read this file.";
@@ -323,18 +372,22 @@ export default function Home() {
     setDataBusy(true);
     setDataError("");
     setDataQuestion("");
-    setAnalyses((rows) => [{ id, question: text, pending: true }, ...rows]);
+    setAnalyses((rows) => [...rows, { id, question: text, pending: true }]);
     const update = (patch: Partial<Analysis>) => setAnalyses((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
     try {
-      const response = await fetch(`${API}/datasets/${dataset.dataset_id}/ask`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }),
+      const response = await fetch(`${API}/chat/data`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset_id: dataset.dataset_id, question: text, session_id: dataSessionId ?? undefined }),
       });
       const payload = await response.json();
       if (!response.ok) {
         const detail = typeof payload.detail === "string" ? payload.detail : payload.detail?.message;
         throw new Error(detail ?? "Could not analyse this question.");
       }
-      update({ pending: false, answer: payload.answer, code: payload.code, result: payload.result, attempts: payload.attempts });
+      const { code, result, attempts } = payload.analysis;
+      update({ pending: false, answer: payload.answer, code, result, attempts });
+      setDataSessionId(payload.session_id);
+      void loadDataSessions(dataset.dataset_id, false);
     } catch (cause) {
       update({ pending: false, error: cause instanceof Error ? cause.message : "Could not analyse this question." });
     } finally {
@@ -808,6 +861,45 @@ export default function Home() {
     } else setInstructionsState("error");
   }
 
+  async function loadMemories() {
+    const response = await fetch(`${API}/memories`).catch(() => null);
+    if (response?.ok) setMemories(await response.json());
+    else setMemoryError("Could not load memories.");
+  }
+
+  async function openMemories() {
+    setMemoriesOpen(true);
+    setMemoryError("");
+    setMemoryDraft("");
+    await loadMemories();
+  }
+
+  async function addMemory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = memoryDraft.trim();
+    if (text.length < 3) return;
+    setMemoryError("");
+    const response = await fetch(`${API}/memories`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+    }).catch(() => null);
+    if (!response?.ok) { setMemoryError("Could not save that."); return; }
+    setMemoryDraft("");
+    await loadMemories();
+  }
+
+  async function forgetMemory(id: number) {
+    const response = await fetch(`${API}/memories/${id}`, { method: "DELETE" }).catch(() => null);
+    if (response?.ok || response?.status === 404) setMemories((rows) => rows.filter((m) => m.id !== id));
+    else setMemoryError("Could not delete that.");
+  }
+
+  async function forgetAllMemories() {
+    if (!window.confirm("Forget everything the assistant remembers? This cannot be undone.")) return;
+    const response = await fetch(`${API}/memories`, { method: "DELETE" }).catch(() => null);
+    if (response?.ok) setMemories([]);
+    else setMemoryError("Could not delete memories.");
+  }
+
   function warmUp(model: string) {
     fetch(`${API}/chat/warmup`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(model ? { model } : {}) }).catch(() => {});
@@ -867,7 +959,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(generalChat
           ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined,
-              regenerate: action.regenerate || undefined, edit_message_id: action.editId }
+              regenerate: action.regenerate || undefined, edit_message_id: action.editId, web: allowWeb || undefined }
           : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
           : { question: text, session_id: sessionId, allow_web: allowWeb }),
@@ -881,8 +973,7 @@ export default function Home() {
         if (event === "meta") {
           setSessionId(data.session_id);
           update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web,
-            model: data.model, switchedToVision: data.switched_to_vision }));
-          if (data.user_message_id) {
+            model: data.model, switchedToVision: data.switched_to_vision, memorySaved: data.memory_saved, webError: data.web_error }));          if (data.user_message_id) {
             setMessages((all) => all.map((m) => (m.id === userId ? { ...m, serverId: data.user_message_id } : m)));
           }
         } else if (event === "thought") {
@@ -961,6 +1052,8 @@ export default function Home() {
     const remaining = datasets.filter((row) => row.dataset_id !== dataset.dataset_id);
     setDatasets(remaining);
     setAnalyses([]);
+    setDataSessionId(null);
+    setDataSessions([]);
     setDataset(null);
     if (remaining.length) void openDataset(remaining[0].dataset_id);
   }
@@ -1141,7 +1234,10 @@ export default function Home() {
                 </select>
               )}
               {chatScope === "general" && (
-                <button className="ghost-button" type="button" onClick={() => void openInstructions()} title="Custom instructions: about you and how to answer">⚙ <span className="hide-narrow">Instructions</span></button>
+                <>
+                  <button className="ghost-button" type="button" onClick={() => void openInstructions()} title="Custom instructions: about you and how to answer">⚙ <span className="hide-narrow">Instructions</span></button>
+                  <button className="ghost-button" type="button" onClick={() => void openMemories()} title="Facts the assistant remembers in every Just chat">🧠 <span className="hide-narrow">Memory</span></button>
+                </>
               )}
               <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"} aria-label="Export this chat">⤓ <span className="hide-narrow">Export</span></button>
               <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"} aria-label="New chat">+ <span className="hide-narrow">New chat</span></button>
@@ -1208,8 +1304,12 @@ export default function Home() {
               </div>
             ) : (
               <div className="bubble assistant" key={m.id}>
+                {m.memorySaved && (
+                  <div className="memory-note">🧠 Remembered: “{m.memorySaved}” <button type="button" onClick={() => void openMemories()}>Manage memory</button></div>
+                )}
+                {m.webError && <div className="memory-note warn">🌐 Web search didn’t work ({m.webError}), so this answer is from the model alone.</div>}
                 {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
-                  <div className="trace">{m.web ? "🌐 Not in your documents, so this answer comes from web search" : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
+                  <div className="trace">{m.web ? (chatScope === "general" ? "🌐 Answer uses web search results" : "🌐 Not in your documents, so this answer comes from web search") : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
                 )}
                 {m.reasoning ? (
                   <details className="reasoning" open={m.pending && !m.content}>
@@ -1306,10 +1406,10 @@ export default function Home() {
                 : <button className="ask-button" type="submit" disabled={!question.trim() && !(chatScope === "general" && photos.length)} aria-label="Send">➤</button>}
             </div>
           </form>
-          {webAvailable && chatScope !== "general" && (
-            <label className="web-toggle" title="If your documents don't answer, search the web. This sends the question to public search engines.">
+          {webAvailable && (
+            <label className="web-toggle" title={chatScope === "general" ? "Search the web and give the results to the model. This sends the question to public search engines." : "If your documents don't answer, search the web. This sends the question to public search engines."}>
               <input type="checkbox" checked={allowWeb} onChange={(event) => setAllowWeb(event.target.checked)} disabled={asking} />
-              🌐 Allow web search when the documents don't have the answer <span>(sends the question to search engines)</span>
+              {chatScope === "general" ? "🌐 Search the web for answers" : "🌐 Allow web search when the documents don't have the answer"} <span>(sends the question to search engines)</span>
             </label>
           )}
           {recording && <p className="voice-hint"><span className="rec-dot" /> Listening… click ■ to stop and send.</p>}
@@ -1331,6 +1431,34 @@ export default function Home() {
                   {instructionsState === "saved" && <span className="modal-ok">✓ Saved</span>}
                   <button type="button" className="ghost-button" onClick={() => setInstructionsOpen(false)}>Cancel</button>
                   <button type="button" className="ask-button" onClick={() => void saveInstructions()} disabled={instructionsState === "saving" || instructions === instructionsSaved}>Save</button>
+                </div>
+              </div>
+            </div>
+          )}
+          {memoriesOpen && (
+            <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setMemoriesOpen(false); }}>
+              <div className="modal" role="dialog" aria-modal="true" aria-labelledby="memory-title">
+                <h3 id="memory-title">Memory</h3>
+                <p className="modal-hint">Facts used in every Just chat. Say “Remember that …” in a chat, or add one here.</p>
+                <form className="memory-add" onSubmit={(event) => void addMemory(event)}>
+                  <input value={memoryDraft} onChange={(event) => setMemoryDraft(event.target.value)} maxLength={300} placeholder="e.g. I work as a Java developer" aria-label="New memory" autoFocus />
+                  <button type="submit" className="ask-button" disabled={memoryDraft.trim().length < 3}>Add</button>
+                </form>
+                {memories.length === 0 ? <p className="thread-empty">Nothing remembered yet.</p> : (
+                  <ul className="memory-list">
+                    {memories.map((m) => (
+                      <li key={m.id}>
+                        <span>{m.text}</span>
+                        <button type="button" className="icon-button danger" onClick={() => void forgetMemory(m.id)} aria-label={`Forget: ${m.text}`} title="Forget">×</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="modal-row">
+                  <span className="modal-count">{memories.length} / 100</span>
+                  {memoryError && <span className="modal-error">{memoryError}</span>}
+                  {memories.length > 0 && <button type="button" className="ghost-button danger" onClick={() => void forgetAllMemories()}>Forget everything</button>}
+                  <button type="button" className="ghost-button" onClick={() => setMemoriesOpen(false)}>Close</button>
                 </div>
               </div>
             </div>
@@ -1506,15 +1634,18 @@ export default function Home() {
                 <button type="button" className="icon-button danger" onClick={() => void deleteDataset()} aria-label={`Delete ${dataset.filename}`} title="Delete" disabled={dataBusy}>🗑</button>
               </span>
             </p>
-            <form className="question-form" onSubmit={askDataset}>
-              <div className="question-row">
-                <input value={dataQuestion} onChange={(event) => setDataQuestion(event.target.value)} placeholder="e.g. Which region had the highest total revenue?" maxLength={1000} autoComplete="off" aria-label="Question about the spreadsheet" />
-                <button className="ask-button" type="submit" disabled={!dataQuestion.trim() || dataBusy}>{dataBusy ? "Working…" : "Analyse"}<span aria-hidden="true">↗</span></button>
-              </div>
-            </form>
+            <div className="data-sessions" aria-label="Saved chats about this spreadsheet">
+              <span className="step">CHATS</span>
+              <button type="button" className={`doc-chip ${dataSessionId === null ? "on" : ""}`} onClick={newDataChat} disabled={dataBusy}>+ New chat</button>
+              {dataSessions.map((row) => (
+                <span key={row.session_id} className={`doc-chip data-session ${dataSessionId === row.session_id ? "on" : ""}`}>
+                  <button type="button" onClick={() => void openDataSession(row.session_id)} disabled={dataBusy} title={row.title}>{row.title}</button>
+                  <button type="button" className="chip-x" onClick={() => void deleteDataChat(row)} disabled={dataBusy} aria-label={`Delete chat ${row.title}`} title="Delete chat">×</button>
+                </span>
+              ))}
+            </div>
           </>
         )}
-        {dataError && <p className="ask-error" role="alert">{dataError}</p>}
         <div className="analyses">
           {analyses.map((a) => (
             <div className="analysis" key={a.id}>
@@ -1535,12 +1666,21 @@ export default function Home() {
                       {(a.result.rows ?? 0) > 20 && <p className="thread-empty">Showing 20 of {a.result.rows} rows.</p>}
                     </div>
                   ) : a.result ? <p className="result-value"><span className="step">RESULT</span> {a.result.text}</p> : null}
-                  <details className="reasoning"><summary>Show code{a.attempts && a.attempts > 1 ? ` (fixed after ${a.attempts - 1} failed attempt)` : ""}</summary><pre className="code-block">{a.code}</pre></details>
+                  {a.code && <details className="reasoning"><summary>Show code{a.attempts && a.attempts > 1 ? ` (fixed after ${a.attempts - 1} failed attempt)` : ""}</summary><pre className="code-block">{a.code}</pre></details>}
                 </div>
               )}
             </div>
           ))}
         </div>
+        {dataset && (
+          <form className="question-form" onSubmit={askDataset}>
+            <div className="question-row">
+              <input value={dataQuestion} onChange={(event) => setDataQuestion(event.target.value)} placeholder={analyses.length ? "Ask a follow-up…" : "e.g. Which region had the highest total revenue?"} maxLength={1000} autoComplete="off" aria-label="Question about the spreadsheet" />
+              <button className="ask-button" type="submit" disabled={dataQuestion.trim().length < 3 || dataBusy}>{dataBusy ? "Working…" : "Analyse"}<span aria-hidden="true">↗</span></button>
+            </div>
+          </form>
+        )}
+        {dataError && <p className="ask-error" role="alert">{dataError}</p>}
       </section>
       </>)}
       {view !== "chat" && <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>}
