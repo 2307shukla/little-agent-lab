@@ -118,9 +118,10 @@ def dataset(monkeypatch):
         dataset_id = row.id
     analysis = {"answer": "North had the most revenue.", "code": "result = df.groupby('region').revenue.sum()",
                 "result": {"kind": "value", "text": "North"}, "attempts": 1}
-    asked = []
-    monkeypatch.setattr(datasets, "analyse_question", lambda ds, q, req: asked.append(q) or {**analysis, "question": q})
-    return {"id": dataset_id, "asked": asked}
+    asked, histories = [], []
+    monkeypatch.setattr(datasets, "analyse_question",
+                        lambda ds, q, req, history=None: asked.append(q) or histories.append(history) or {**analysis, "question": q})
+    return {"id": dataset_id, "asked": asked, "histories": histories}
 
 
 def test_spreadsheet_questions_become_a_saved_chat(client, dataset):
@@ -134,6 +135,20 @@ def test_spreadsheet_questions_become_a_saved_chat(client, dataset):
     assert len(rows) == 1 and rows[0]["message_count"] == 4 and rows[0]["dataset_id"] == dataset["id"]
     # spreadsheet chats don't show up among Just chats or workspace chats
     assert client.get("/chat/sessions").json() == [] and client.get("/workspace/sessions").json() == []
+
+
+def test_spreadsheet_follow_ups_get_the_earlier_turns(client, dataset):
+    sid = client.post("/chat/data", json={"dataset_id": dataset["id"], "question": "Which region earned most?"}).json()["session_id"]
+    client.post("/chat/data", json={"dataset_id": dataset["id"], "question": "What was its total?", "session_id": sid})
+    assert dataset["histories"][0] == []
+    assert dataset["histories"][1] == [{"question": "Which region earned most?",
+                                        "answer": "North had the most revenue.", "result": "North"}]
+
+
+def test_history_goes_into_the_prompt():
+    block = datasets.history_block([{"question": f"Q{i}", "answer": "A", "result": "R"} for i in range(5)])
+    assert "Q: Q4" in block and "Q: Q2" in block and "Q: Q1" not in block
+    assert datasets.history_block([]) == "" and datasets.history_block(None) == ""
 
 
 def test_spreadsheet_chat_checks(client, dataset):

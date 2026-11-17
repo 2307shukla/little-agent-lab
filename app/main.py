@@ -1462,6 +1462,23 @@ class DataChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=36)
 
 
+def data_history(db: Session, session: models.ChatSession | None) -> list[dict]:
+    """Earlier question / answer / result turns of a spreadsheet chat, oldest first."""
+    if session is None:
+        return []
+    rows = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id)
+            .order_by(models.ChatMessage.id.desc()).limit(datasets.HISTORY_TURNS * 2).all())
+    turns: list[dict] = []
+    for message in reversed(rows):
+        if message.role == "user":
+            turns.append({"question": message.content, "answer": "", "result": ""})
+        elif turns:
+            saved = json.loads(message.sources_json) if message.sources_json else {}
+            analysis = saved.get("analysis") if isinstance(saved, dict) else None
+            turns[-1].update(answer=message.content, result=((analysis or {}).get("result") or {}).get("text", ""))
+    return turns
+
+
 @app.post("/chat/data")
 def data_chat(request: DataChatRequest, http_request: Request, db: Session = Depends(get_db)):
     """Ask about a spreadsheet inside the chat: pandas code runs in the sandbox, and the
@@ -1475,7 +1492,7 @@ def data_chat(request: DataChatRequest, http_request: Request, db: Session = Dep
         if (session is None or session.mode != "data"
                 or json.loads(session.document_ids or "{}").get("dataset_id") != dataset.id):
             raise HTTPException(status_code=404, detail="Spreadsheet chat not found")
-    result = datasets.analyse_question(dataset, request.question, http_request)
+    result = datasets.analyse_question(dataset, request.question, http_request, data_history(db, session))
     if session is None:
         session = models.ChatSession(document_id=None, mode="data", title=request.question.strip()[:80],
                                      document_ids=json.dumps({"dataset_id": dataset.id}))

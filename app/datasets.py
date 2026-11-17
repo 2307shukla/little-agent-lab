@@ -28,6 +28,7 @@ DATASET_DIR = os.path.abspath(os.getenv("DATASET_DIR", "data/datasets"))
 SANDBOX_URL = os.getenv("SANDBOX_URL", "").rstrip("/")
 MAX_DATASET_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 MAX_ATTEMPTS = 2
+HISTORY_TURNS = 3  # earlier questions in a spreadsheet chat given to the model for follow-ups
 MAX_CODE_CHARS = 4000
 EXTENSIONS = {".csv": ".csv", ".tsv": ".csv", ".txt": ".csv", ".xlsx": ".xlsx", ".xlsm": ".xlsx"}
 
@@ -35,13 +36,17 @@ CODE_SYSTEM = """You write Python pandas code that answers a question about a ta
 A pandas DataFrame named df is already loaded. pd (pandas) and np (numpy) are available.
 Rules:
 - Assign the final answer to a variable named result (a number, string, list, Series or DataFrame).
+- result must answer the Question itself: if it asks for a total, result is that number, not a name.
+- Earlier turns only explain words like "that" or "it"; compute every value again from df.
 - No import statements, no file or network access, no eval/query/format, no attributes starting with _.
 - Use the exact column names given. Keep it short.
 Reply with only the code in one ```python block."""
 
 EXPLAIN_SYSTEM = """You explain the result of a data analysis to a busy reader in one to three sentences.
 Use only the computed result shown; never invent or recompute numbers. Mention units or
-column names when helpful. If the result is a table, summarise its key rows."""
+column names when helpful. If the result is a table, summarise its key rows.
+If the result does not contain what the question asks for, say what it shows and that the
+question could not be answered from it."""
 
 
 class DatasetQuestion(BaseModel):
@@ -184,9 +189,20 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
     return dataset_json(dataset)
 
 
-def generate_code(question: str, dataset: models.Dataset, schema: dict, previous: list[dict], parent) -> str:
+def history_block(history: list[dict] | None) -> str:
+    """Earlier turns of a spreadsheet chat, so "that region" or "the same for 2025" can be resolved."""
+    if not history:
+        return ""
+    turns = "\n".join(f"Q: {turn['question']}\nA: {turn['answer'][:300]}\nResult: {turn['result'][:300]}"
+                      for turn in history[-HISTORY_TURNS:])
+    return ("Earlier in this chat (use it only to understand references like \"that\", \"it\" or \"the same\"):\n"
+            f"{turns}\n\n")
+
+
+def generate_code(question: str, dataset: models.Dataset, schema: dict, previous: list[dict], parent,
+                  history: list[dict] | None = None) -> str:
     content = (f"Table {dataset.filename!r} has {dataset.rows} rows and these columns:\n"
-               f"{describe_columns(schema)}\n\nQuestion: {question}")
+               f"{describe_columns(schema)}\n\n{history_block(history)}Question: {question}")
     messages = [{"role": "system", "content": CODE_SYSTEM}, {"role": "user", "content": content}]
     for attempt in previous:  # self-repair: show the model its failed code and the error
         messages += [{"role": "assistant", "content": f"```python\n{attempt['code']}\n```"},
@@ -225,9 +241,11 @@ def ask_dataset(dataset_id: int, request: DatasetQuestion, http_request: Request
     return analyse_question(dataset, request.question, http_request)
 
 
-def analyse_question(dataset: models.Dataset, question: str, http_request: Request) -> dict:
+def analyse_question(dataset: models.Dataset, question: str, http_request: Request,
+                     history: list[dict] | None = None) -> dict:
     """Write pandas code, run it in the sandbox (one repair attempt), explain the result.
-    Used by the Data tab and by spreadsheet chats. Raises HTTPException on failure."""
+    Used by the Data tab and by spreadsheet chats (history: earlier turns of that chat).
+    Raises HTTPException on failure."""
     client_id = http_request.client.host if http_request.client else "unknown"
     wait = safety.check_rate_limit(client_id)
     if wait is not None:
@@ -243,7 +261,7 @@ def analyse_question(dataset: models.Dataset, question: str, http_request: Reque
     attempts: list[dict] = []
     try:
         for _ in range(MAX_ATTEMPTS):
-            code = generate_code(question, dataset, schema, attempts, root)
+            code = generate_code(question, dataset, schema, attempts, root, history)
             span = tracing.start("sandbox-run", "TOOL", root, input_value=code, **{"tool.name": "pandas_sandbox"})
             outcome = sandbox_call("run", {"file": dataset.object_key, "code": code})
             tracing.finish(span, output=json.dumps(outcome)[:4000], error=None if outcome.get("ok") else outcome.get("error"))
