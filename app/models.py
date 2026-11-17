@@ -95,4 +95,15 @@ class ChatMessage(Base):
     sources_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Photos attached to a Just chat message: JSON list of stored file names.
     images_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Thumbs on an answer: "up", "down" or None.
+    feedback: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AppSetting(Base):
+    """Small app-wide settings, e.g. the custom instructions for Just chat."""
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

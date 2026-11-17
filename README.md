@@ -107,6 +107,17 @@ The chat opens on **Just chat**: ask the local model anything (explanations, wri
 
 The menu next to **Export** picks which installed Ollama model answers this chat (📷 marks models that can see photos); a chat remembers its model, and new chats start with the one you used last. To install another free model, run `ollama pull <name>` and reload the page. Press **📎** to attach up to 3 photos, or **📷** on a phone to take one; they are sent with your next message (you can send a photo with no text). If the chosen model can't see, the photo goes to the vision model (`VISION_MODEL`, default `qwen2.5vl:3b`) and the answer says so. Photos are shrunk to 1600 px and their metadata (such as GPS location) is removed before they are stored; deleting the chat deletes them. API: `GET /chat/models`; `POST /chat` and `/chat/stream` take `model` and `images` (base64).
 
+### Regenerate, edit, feedback and custom instructions
+
+- **↻ Regenerate** under the last answer asks the same question again (the old answer is replaced). **✎** next to your last question edits it; sending replaces it and everything after it.
+- **👍 / 👎** under any answer is saved with the message (`PATCH /messages/{id}/feedback`).
+- **⚙ Instructions** (Just chat): tell the assistant about you and how to answer, e.g. "Reply in Hindi" or "I'm a Java developer, keep it short". They are added to every Just chat (`GET/PUT /settings/instructions`, up to 1,500 characters).
+- **Code** in answers is highlighted, labelled with its language and has a **Copy** button.
+
+### Speed
+
+The answer model is loaded when the API starts and whenever the app is opened, and Ollama keeps it in memory for 30 minutes after each question, so answers start without the 20–70 s loading wait. That uses about 5.6 GB of RAM while loaded; change `OLLAMA_KEEP_ALIVE` in `.env` (e.g. `10m`, or `0` to free memory at once) and run `docker compose up -d api`. Each answer shows its speed, e.g. `llama3.1:8b · 6.7 tok/s · 28 s`, plus `model load N s` when it had to load first.
+
 ## Managing chats
 
 Past chats are listed beside the conversation, newest first, with their date and message count. **Search chats** matches chat names and the text of every message. Hover a chat to rename it (✎) or delete it (×; asks first, cannot be undone). The list follows the current scope: this document's chats, or the workspace chats. API: `GET /documents/{id}/sessions?q=` and `GET /workspace/sessions?q=`, `PATCH /sessions/{id}` with `{"title": ...}` and `DELETE /sessions/{id}`.

@@ -32,6 +32,9 @@ services:
       OLLAMA_MODEL: llama3.1:8b
       OLLAMA_FAST_MODEL: llama3.2:3b
       VISION_MODEL: qwen2.5vl:3b  # Just chat photos go to this model when the chosen one can't see
+      VISION_KEEP_ALIVE: 2m
+      # Keep the answer model loaded between questions (about 5 GB of RAM); 0 = unload at once.
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
       # Phone login through the gateway (filled by scripts/enable-phone.ps1). Empty = no one can sign in.
       LAN_USER: ${LAN_USER:-lab}
       LAN_PASSWORD_HASH: ${LAN_PASSWORD_HASH:-}

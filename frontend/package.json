@@ -8,6 +8,7 @@
     "start": "next start --hostname 0.0.0.0"
   },
   "dependencies": {
+    "highlight.js": "11.11.1",
     "next": "^15.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

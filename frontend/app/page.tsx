@@ -36,7 +36,11 @@ type ChatMessage = {
   images?: string[];   // photo URLs (data: while sending, then /chat/images/...)
   model?: string;      // the model that wrote this answer
   switchedToVision?: boolean;
+  serverId?: number;   // the stored message (needed for edit, regenerate and 👍/👎)
+  feedback?: "up" | "down" | null;
+  speed?: { tokens: number; tokens_per_second: number; seconds: number; load_seconds: number } | null;
 };
+type SendAction = { regenerate?: boolean; editId?: number };
 type ChatModel = { name: string; vision: boolean; default: boolean; size_gb: number; parameters?: string | null };
 type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null };
 type ChatScope = "general" | "document" | "workspace";
@@ -149,11 +153,20 @@ export default function Home() {
   const [photos, setPhotos] = useState<string[]>([]);            // photos waiting to be sent
   const [chatModels, setChatModels] = useState<ChatModel[]>([]);
   const [chatModel, setChatModel] = useState<string>("");         // "" = the default model
+  const [editing, setEditing] = useState<{ serverId: number; localId: string } | null>(null);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructions, setInstructions] = useState("");
+  const [instructionsSaved, setInstructionsSaved] = useState("");
+  const [instructionsState, setInstructionsState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   useEffect(() => {
     try { setChatModel(localStorage.getItem(MODEL_KEY) ?? ""); } catch { /* storage may be blocked */ }
     fetch(`${API}/chat/models`).then((r) => (r.ok ? r.json() : null)).then((body) => {
       if (body?.models) setChatModels(body.models);
     }).catch(() => {});
+    // Load the model now so the first answer doesn't wait 20-70 s for it.
+    let saved = "";
+    try { saved = localStorage.getItem(MODEL_KEY) ?? ""; } catch { /* ignore */ }
+    warmUp(saved);
   }, []);
   useEffect(() => {
     if (docMenu === null) return;
@@ -481,9 +494,10 @@ export default function Home() {
     if (!response.ok) return;
     const rows = await response.json();
     setSessionId(id);
+    setEditing(null);
     setAskError("");
     setMessages(rows.map((row: any) => ({ id: String(row.id), role: row.role, content: row.content, reasoning: row.reasoning, sources: row.sources,
-      images: (row.images ?? []).map((url: string) => `${API}${url}`) })));
+      images: (row.images ?? []).map((url: string) => `${API}${url}`), serverId: row.id, feedback: row.feedback ?? null })));
   }, []);
 
   const loadSessions = useCallback(async (target: ChatTarget, openLatest: boolean) => {
@@ -753,34 +767,97 @@ export default function Home() {
     if (files.length) await addPhotos(files);
   }
 
+  function startEdit(m: ChatMessage) {
+    if (!m.serverId) return;
+    setEditing({ serverId: m.serverId, localId: m.id });
+    setQuestion(m.content);
+    window.setTimeout(() => document.getElementById("document-question")?.focus(), 0);
+  }
+
+  function cancelEdit() {
+    setEditing(null);
+    setQuestion("");
+  }
+
+  async function giveFeedback(m: ChatMessage, value: "up" | "down") {
+    if (!m.serverId) return;
+    const next = m.feedback === value ? null : value;
+    setMessages((all) => all.map((x) => (x.id === m.id ? { ...x, feedback: next } : x)));
+    const response = await fetch(`${API}/messages/${m.serverId}/feedback`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value: next }),
+    }).catch(() => null);
+    if (!response?.ok) setMessages((all) => all.map((x) => (x.id === m.id ? { ...x, feedback: m.feedback ?? null } : x)));
+  }
+
+  async function openInstructions() {
+    setInstructionsOpen(true);
+    setInstructionsState("idle");
+    const body = await fetch(`${API}/settings/instructions`).then((r) => r.json()).catch(() => null);
+    if (body) { setInstructions(body.instructions ?? ""); setInstructionsSaved(body.instructions ?? ""); }
+  }
+
+  async function saveInstructions() {
+    setInstructionsState("saving");
+    const response = await fetch(`${API}/settings/instructions`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instructions }),
+    }).catch(() => null);
+    if (response?.ok) {
+      const body = await response.json();
+      setInstructions(body.instructions); setInstructionsSaved(body.instructions); setInstructionsState("saved");
+      window.setTimeout(() => setInstructionsOpen(false), 700);
+    } else setInstructionsState("error");
+  }
+
+  function warmUp(model: string) {
+    fetch(`${API}/chat/warmup`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(model ? { model } : {}) }).catch(() => {});
+  }
+
   function pickModel(name: string) {
     setChatModel(name);
+    warmUp(name);
     try { if (name) localStorage.setItem(MODEL_KEY, name); else localStorage.removeItem(MODEL_KEY); } catch { /* ignore */ }
   }
 
   async function askQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await sendQuestion(question, false);
+    await sendQuestion(question, false, editing ? { editId: editing.serverId } : {});
   }
 
-  async function sendQuestion(rawText: string, spoken: boolean) {
+  async function sendQuestion(rawText: string, spoken: boolean, action: SendAction = {}) {
     const text = rawText.trim();
     const workspace = chatScope === "workspace";
     const generalChat = chatScope === "general";
     const sendingPhotos = chatScope === "general" ? photos : [];
-    if ((!text && !sendingPhotos.length) || asking || (chatScope === "document" && !selectedId)) return;
+    if (action.regenerate && (!generalChat || !sessionId)) return;
+    if ((!text && !sendingPhotos.length && !action.regenerate) || asking || (chatScope === "document" && !selectedId)) return;
     const documentId = selectedId;
     const assistantId = nextId();
+    const userId = nextId();
     const update = (patch: (message: ChatMessage) => ChatMessage) =>
       setMessages((all) => all.map((m) => (m.id === assistantId ? patch(m) : m)));
 
     setAsking(true);
     setAskError("");
-    setQuestion("");
     setPhotos([]);
-    setMessages((all) => [...all,
-      { id: nextId(), role: "user", content: text, images: sendingPhotos },
-      { id: assistantId, role: "assistant", content: "", reasoning: "", pending: true }]);
+    setEditing(null);
+    const pending: ChatMessage = { id: assistantId, role: "assistant", content: "", reasoning: "", pending: true };
+    if (action.regenerate) {
+      // Drop the last answer; the last question is answered again.
+      setMessages((all) => {
+        const lastUser = all.map((m) => m.role).lastIndexOf("user");
+        return [...all.slice(0, lastUser + 1), pending];
+      });
+    } else {
+      setQuestion("");
+      setMessages((all) => {
+        // Editing: the edited question and everything after it are replaced.
+        const cut = action.editId !== undefined ? all.findIndex((m) => m.serverId === action.editId) : -1;
+        const kept = cut >= 0 ? all.slice(0, cut) : all;
+        const keptPhotos = cut >= 0 && !sendingPhotos.length ? all[cut].images : sendingPhotos;
+        return [...kept, { id: userId, role: "user", content: text, images: keptPhotos }, pending];
+      });
+    }
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -789,7 +866,8 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(generalChat
-          ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined }
+          ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined,
+              regenerate: action.regenerate || undefined, edit_message_id: action.editId }
           : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
           : { question: text, session_id: sessionId, allow_web: allowWeb }),
@@ -804,12 +882,17 @@ export default function Home() {
           setSessionId(data.session_id);
           update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web,
             model: data.model, switchedToVision: data.switched_to_vision }));
+          if (data.user_message_id) {
+            setMessages((all) => all.map((m) => (m.id === userId ? { ...m, serverId: data.user_message_id } : m)));
+          }
         } else if (event === "thought") {
           update((m) => ({ ...m, reasoning: (m.reasoning ?? "") + data.text }));
         } else if (event === "token") {
           update((m) => ({ ...m, content: m.content + data.text }));
         } else if (event === "error") {
           update((m) => ({ ...m, error: data.detail ?? "Could not answer this question." }));
+        } else if (event === "done") {
+          update((m) => ({ ...m, serverId: data.message_id, speed: data.speed ?? null, feedback: null }));
         }
       });
       let finalText = "";
@@ -883,6 +966,7 @@ export default function Home() {
   }
 
   function newChat() {
+    setEditing(null);
     abortRef.current?.abort();
     setMessages([]);
     setSessionId(null);
@@ -1000,6 +1084,8 @@ export default function Home() {
   const busy = phase === "uploading" || phase === "processing";
   const completedDocuments = documents.filter((d) => d.status === "completed");
   const documentChatReady = result?.status === "completed" && !!selectedId;
+  const lastUserId = [...messages].reverse().find((m) => m.role === "user")?.id;
+  const lastAssistantId = [...messages].reverse().find((m) => m.role === "assistant")?.id;
   const showChat = chatScope === "general" || (chatScope === "workspace" ? completedDocuments.length > 0 : documentChatReady);
   return (
     <main className={`shell view-${view}`}>
@@ -1054,6 +1140,9 @@ export default function Home() {
                   ))}
                 </select>
               )}
+              {chatScope === "general" && (
+                <button className="ghost-button" type="button" onClick={() => void openInstructions()} title="Custom instructions: about you and how to answer">⚙ <span className="hide-narrow">Instructions</span></button>
+              )}
               <button className="ghost-button" type="button" onClick={exportChat} disabled={messages.length === 0} title={messages.length ? "Save this chat as a Markdown file" : "Nothing to export yet"}>⤓ Export</button>
               <button className="ghost-button" type="button" onClick={newChat} title={asking ? "Stop this answer and start a new chat" : "Start a new chat"}>+ New chat</button>
             </div>
@@ -1106,7 +1195,10 @@ export default function Home() {
           <div className="thread" aria-live="polite">
             {messages.length === 0 && <p className="thread-empty">{chatScope === "general" ? "Ask anything: explanations, writing, ideas, code. The model runs on this computer and remembers the conversation. It can't see your documents here; use This document or All documents for that." : chatScope === "workspace" ? "Ask a question and every selected document is searched at once; answers cite the file and page." : "Ask anything about this document. Follow-up questions remember the conversation."}</p>}
             {messages.map((m) => m.role === "user" ? (
-              <div className="bubble user" key={m.id}>
+              <div className={`bubble user ${editing?.localId === m.id ? "editing" : ""}`} key={m.id}>
+                {chatScope === "general" && !asking && m.serverId && m.id === lastUserId && (
+                  <button type="button" className="edit-question" onClick={() => startEdit(m)} aria-label="Edit this question" title="Edit and resend">✎</button>
+                )}
                 {!!m.images?.length && (
                   <div className="bubble-photos">
                     {m.images.map((src, i) => <a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt={`Photo ${i + 1}`} /></a>)}
@@ -1125,14 +1217,30 @@ export default function Home() {
                     <p>{m.reasoning.trim()}</p>
                   </details>
                 ) : null}
-                {m.content ? <div className="answer-text">{m.pending ? <p>{m.content}<span className="caret" /></p> : <Markdown text={m.content} />}</div>
+                {m.content ? <div className={`answer-text ${m.pending ? "streaming" : ""}`}><Markdown text={m.content} /></div>
                   : m.pending && !m.reasoning ? <div className="answer-loading"><span className="typing" aria-label="Thinking"><i /><i /><i /></span><span>{chatScope === "general" ? "Thinking…" : "Finding relevant pages…"}</span></div> : null}
                 {m.error && <p className="ask-error" role="alert">{m.error}</p>}
-                {m.model && chatScope === "general" && !m.pending && (
-                  <span className="bubble-model">{m.switchedToVision ? `📷 ${m.model} (can see photos)` : m.model}</span>
+                {!m.pending && (m.model || m.speed) && (
+                  <span className="bubble-model">
+                    {[chatScope === "general" && m.model ? (m.switchedToVision ? `📷 ${m.model} (can see photos)` : m.model) : null,
+                      m.speed ? `${m.speed.tokens_per_second} tok/s` : null,
+                      m.speed ? `${m.speed.seconds} s` : null,
+                      m.speed && m.speed.load_seconds >= 1 ? `model load ${m.speed.load_seconds} s` : null].filter(Boolean).join(" · ")}
+                  </span>
                 )}
                 {!m.pending && m.content && (
-                  <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
+                  <span className="answer-actions">
+                    <button type="button" className="speak-button" onClick={() => void copyAnswer(m.id, m.content)}>{copiedId === m.id ? "✓ Copied" : "⧉ Copy"}</button>
+                    {chatScope === "general" && m.id === lastAssistantId && !asking && sessionId && (
+                      <button type="button" className="speak-button" onClick={() => void sendQuestion("", false, { regenerate: true })} title="Answer again">↻ Regenerate</button>
+                    )}
+                    {m.serverId && (
+                      <>
+                        <button type="button" className={`thumb ${m.feedback === "up" ? "on" : ""}`} onClick={() => void giveFeedback(m, "up")} aria-pressed={m.feedback === "up"} aria-label="Good answer" title="Good answer">👍</button>
+                        <button type="button" className={`thumb ${m.feedback === "down" ? "on" : ""}`} onClick={() => void giveFeedback(m, "down")} aria-pressed={m.feedback === "down"} aria-label="Bad answer" title="Bad answer">👎</button>
+                      </>
+                    )}
+                  </span>
                 )}
                 {voiceEnabled && !m.pending && m.content && (
                   <button className={`speak-button ${speakingId === m.id ? "active" : ""}`} type="button" onClick={() => void speak(m.id, m.content)} aria-label={speakingId === m.id ? "Stop reading aloud" : "Read answer aloud"}>
@@ -1178,6 +1286,9 @@ export default function Home() {
               <span className="photo-hint">Sent with your next message{!question.trim() ? " (or just press ➤)" : ""}</span>
             </div>
           )}
+          {editing && (
+            <div className="editing-bar">✎ Editing your question. Send to replace it and get a new answer. <button type="button" onClick={cancelEdit}>Cancel</button></div>
+          )}
           <form className="question-form composer" onSubmit={askQuestion}>
             <div className="question-row">
               <input ref={attachRef} className="file-input" type="file" multiple accept="application/pdf,.pdf,.csv,.tsv,.xlsx,.xlsm,image/*" onChange={(event) => void attachFiles(event)} aria-label="Attach photos, PDF, CSV or Excel files" />
@@ -1207,6 +1318,23 @@ export default function Home() {
           {askError && <p className="ask-error" role="alert">{askError}</p>}
           </div>
           </div>
+          {instructionsOpen && (
+            <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setInstructionsOpen(false); }}>
+              <div className="modal" role="dialog" aria-modal="true" aria-labelledby="instructions-title">
+                <h3 id="instructions-title">Custom instructions</h3>
+                <p className="modal-hint">Tell the assistant about you and how to answer. Used in every Just chat.</p>
+                <textarea value={instructions} onChange={(event) => { setInstructions(event.target.value); setInstructionsState("idle"); }} maxLength={1500} rows={7} autoFocus
+                  placeholder={"e.g.\n- I'm a Java developer learning Python.\n- Reply in simple English (or Hindi).\n- Keep answers short; use examples."} />
+                <div className="modal-row">
+                  <span className="modal-count">{instructions.length} / 1500</span>
+                  {instructionsState === "error" && <span className="modal-error">Could not save. Try again.</span>}
+                  {instructionsState === "saved" && <span className="modal-ok">✓ Saved</span>}
+                  <button type="button" className="ghost-button" onClick={() => setInstructionsOpen(false)}>Cancel</button>
+                  <button type="button" className="ask-button" onClick={() => void saveInstructions()} disabled={instructionsState === "saving" || instructions === instructionsSaved}>Save</button>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       )}
       {view === "docs" && (<>

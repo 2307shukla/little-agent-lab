@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from . import auth, datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
-                        build_answer_messages, plan_question, stream_chat_tokens)
+                        build_answer_messages, plan_question, speed_info, stream_chat_tokens, warm_up)
 from .database import Base, SessionLocal, engine
 from .version import VERSION
 from .retrieval import Passage, bm25_rank, reciprocal_rank_fusion
@@ -167,6 +167,8 @@ async def lifespan(app: FastAPI):
     tracing.setup()
     reranker.warm_up_in_background()
     voice.prepare_in_background()
+    if os.getenv("MODEL_WARMUP", "true").strip().lower() in {"1", "true", "yes", "on"}:
+        warm_up()  # load the answer model now, so the first question doesn't wait for it
     last_error = None
     for attempt in range(12):
         try:
@@ -870,6 +872,7 @@ def message_json(message: models.ChatMessage) -> dict:
         "reasoning": message.reasoning,
         "sources": json.loads(message.sources_json) if message.sources_json else [],
         "images": [f"/chat/images/{name}" for name in json.loads(message.images_json)] if message.images_json else [],
+        "feedback": message.feedback,
         "created_at": message.created_at,
     }
 
@@ -992,6 +995,7 @@ class PreparedAnswer:
     cache_embedding: list[float] | None = None  # set when the answer may be cached afterwards
     web: bool = False                         # answered from web search results
     model: str = OLLAMA_MODEL                 # the Ollama model that writes the answer
+    user_message_id: int | None = None        # Just chat: the stored question (for edit / regenerate)
     switched_to_vision: bool = False          # Just chat: photo sent to the vision model instead
 
 
@@ -1223,7 +1227,7 @@ def stream_ask(scope: Scope, request: AskRequest, db: Session) -> StreamingRespo
             message = save_message(db, prepared.session, "assistant", answer, reasoning, prepared.sources)
             remember_answer(scope, request, prepared, answer, reasoning)
             finished = True
-            yield sse("done", {"message_id": message.id, "session_id": prepared.session.id})
+            yield sse("done", {"message_id": message.id, "session_id": prepared.session.id, "speed": speed_info(stats)})
         except HTTPException as exc:
             error = str(exc.detail)
             yield sse("error", {"detail": exc.detail, "status": exc.status_code})
@@ -1266,18 +1270,26 @@ class GeneralChatRequest(BaseModel):
     model: str | None = Field(default=None, max_length=100)
     # Photos as base64 (or data: URLs), JPEG/PNG/WebP, at most 3.
     images: list[str] = Field(default_factory=list, max_length=general.MAX_IMAGES)
+    # Answer the last question again (the old answer is replaced).
+    regenerate: bool = False
+    # Replace this question of yours (and everything after it) with `question`.
+    edit_message_id: int | None = None
+
+
+def get_setting(db: Session, key: str, default: str = "") -> str:
+    row = db.get(models.AppSetting, key)
+    return row.value if row else default
 
 
 def prepare_general(request: GeneralChatRequest, http_request: Request, db: Session) -> PreparedAnswer:
-    """Rate limit, open or continue the chat, pick the model, store the question and photos,
-    build the prompt. No prompt-injection check here: there are no documents, tools or
-    hidden data to protect, and the check would block ordinary questions about prompts."""
+    """Rate limit, open or continue the chat (or regenerate / edit), pick the model, store the
+    question and photos, build the prompt. No prompt-injection check here: there are no
+    documents, tools or hidden data to protect, and it would block ordinary questions."""
     question = request.question.strip()
-    if not question and not request.images:
-        raise HTTPException(status_code=422, detail="Type a message or attach a photo")
     if any(len(image) > general.MAX_IMAGE_BYTES * 4 // 3 + 100 for image in request.images):
         raise HTTPException(status_code=413, detail="A photo is larger than 8 MB.")
-    question = question or general.PHOTO_ONLY_QUESTION
+    if request.regenerate and request.edit_message_id:
+        raise HTTPException(status_code=422, detail="Regenerate or edit, not both")
     client_id = http_request.client.host if http_request.client else "unknown"
     wait = safety.check_rate_limit(client_id)
     if wait is not None:
@@ -1288,18 +1300,53 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
         session = db.get(models.ChatSession, request.session_id)
         if session is None or session.mode != "general":
             raise HTTPException(status_code=404, detail="Chat not found")
+    elif request.regenerate or request.edit_message_id:
+        raise HTTPException(status_code=422, detail="session_id is required to regenerate or edit")
     rows = []
     if session is not None:
         rows = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session.id)
-                .order_by(models.ChatMessage.id.desc()).limit(general.GENERAL_HISTORY_MESSAGES).all())
-        rows.reverse()
+                .order_by(models.ChatMessage.id).all())
+
+    reuse = None            # regenerate: the existing question is answered again
+    carried_images = None   # edit without new photos: the edited question keeps its photos
+    if request.regenerate:
+        users = [i for i, row in enumerate(rows) if row.role == "user"]
+        if not users:
+            raise HTTPException(status_code=422, detail="Nothing to regenerate yet")
+        cut = users[-1]
+        reuse = rows[cut]
+        question = reuse.content
+        dropped, rows = rows[cut + 1:], rows[:cut]
+    elif request.edit_message_id:
+        cut = next((i for i, row in enumerate(rows) if row.id == request.edit_message_id and row.role == "user"), None)
+        if cut is None:
+            raise HTTPException(status_code=404, detail="That question is not in this chat")
+        if not request.images:
+            carried_images = rows[cut].images_json
+        dropped, rows = rows[cut:], rows[:cut]
+    else:
+        dropped = []
+    if not question and not request.images and not carried_images and not (reuse and reuse.images_json):
+        raise HTTPException(status_code=422, detail="Type a message or attach a photo")
+    question = question or general.PHOTO_ONLY_QUESTION
+
+    rows = rows[-general.GENERAL_HISTORY_MESSAGES:]
     photo_rows = [i for i, row in enumerate(rows) if row.images_json]
+    own_photos = json.loads(reuse.images_json) if reuse and reuse.images_json else (
+        json.loads(carried_images) if carried_images else [])
     try:
         model, switched = general.choose_model(request.model, session.model if session else None,
-                                               bool(request.images or photo_rows))
+                                               bool(request.images or own_photos or photo_rows))
         stored = [general.store_image(image, storage_path) for image in request.images]
     except general.ChatInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if dropped:
+        keep = set(own_photos)
+        general.delete_images([json.dumps([n for n in json.loads(r.images_json) if n not in keep])
+                               for r in dropped if r.images_json], storage_path)
+        for row in dropped:
+            db.delete(row)
     if session is None:
         title = question[:80] if request.question.strip() else "📷 Photo"
         session = models.ChatSession(document_id=None, mode="general", title=title)
@@ -1307,21 +1354,83 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
     if request.model:
         session.model = request.model
     db.commit()
+
     history = [(row.role, row.content) for row in rows]
     history_images = {}
-    if photo_rows and not request.images:
+    if photo_rows and not (request.images or own_photos):
         # Follow-up about an earlier photo: send the latest one again.
         last = photo_rows[-1]
         loaded = [general.load_image_b64(n, storage_path) for n in json.loads(rows[last].images_json)]
         history_images[last] = [b for b in loaded if b]
-    message = models.ChatMessage(session_id=session.id, role="user", content=question,
-                                 images_json=json.dumps([name for name, _ in stored]) if stored else None)
+    if reuse is not None:
+        user_message = reuse
+        images_b64 = [b for b in (general.load_image_b64(n, storage_path) for n in own_photos) if b]
+    else:
+        names = [name for name, _ in stored] or own_photos
+        user_message = models.ChatMessage(session_id=session.id, role="user", content=question,
+                                          images_json=json.dumps(names) if names else None)
+        db.add(user_message)
+        images_b64 = [b64 for _, b64 in stored] or [b for b in (general.load_image_b64(n, storage_path) for n in own_photos) if b]
     session.updated_at = datetime.now(timezone.utc)
-    db.add(message)
     db.commit()
-    messages = general.build_messages(question, history, model, images=[b64 for _, b64 in stored],
-                                      history_images=history_images)
-    return PreparedAnswer(session, Plan(search_query=question), [], messages, model=model, switched_to_vision=switched)
+    messages = general.build_messages(question, history, model, images=images_b64, history_images=history_images,
+                                      instructions=get_setting(db, general.INSTRUCTIONS_KEY))
+    prepared = PreparedAnswer(session, Plan(search_query=question), [], messages, model=model, switched_to_vision=switched)
+    prepared.user_message_id = user_message.id
+    return prepared
+
+
+class FeedbackRequest(BaseModel):
+    value: str | None = Field(default=None, pattern="^(up|down)$")
+
+
+@app.patch("/messages/{message_id}/feedback")
+def message_feedback(message_id: int, request: FeedbackRequest, db: Session = Depends(get_db)):
+    """👍 / 👎 on an answer (any chat); null clears it."""
+    message = db.get(models.ChatMessage, message_id)
+    if message is None or message.role != "assistant":
+        raise HTTPException(status_code=404, detail="Answer not found")
+    message.feedback = request.value
+    db.commit()
+    return {"message_id": message.id, "feedback": message.feedback}
+
+
+class InstructionsRequest(BaseModel):
+    instructions: str = Field(default="", max_length=general.MAX_INSTRUCTIONS)
+
+
+@app.get("/settings/instructions")
+def read_instructions(db: Session = Depends(get_db)):
+    return {"instructions": get_setting(db, general.INSTRUCTIONS_KEY), "max_length": general.MAX_INSTRUCTIONS}
+
+
+@app.put("/settings/instructions")
+def save_instructions(request: InstructionsRequest, db: Session = Depends(get_db)):
+    """Custom instructions: about you and how to answer, used in every Just chat."""
+    text = request.instructions.strip()
+    row = db.get(models.AppSetting, general.INSTRUCTIONS_KEY)
+    if not text:
+        if row:
+            db.delete(row)
+    elif row:
+        row.value = text
+    else:
+        db.add(models.AppSetting(key=general.INSTRUCTIONS_KEY, value=text))
+    db.commit()
+    return {"instructions": text}
+
+
+class WarmupRequest(BaseModel):
+    model: str | None = Field(default=None, max_length=100)
+
+
+@app.post("/chat/warmup", status_code=202)
+def chat_warmup(request: WarmupRequest):
+    """Called when the chat opens or the model menu changes: load that model in the background."""
+    model = request.model or OLLAMA_MODEL
+    if request.model and general.model_info(request.model) is None:
+        raise HTTPException(status_code=404, detail="That model is not installed")
+    return {"model": model, "started": warm_up(model)}
 
 
 @app.get("/chat/models")
@@ -1346,7 +1455,9 @@ def chat_image(name: str):
 
 def general_tokens(prepared: PreparedAnswer, stats: dict):
     stats["started_ns"] = time.time_ns()
-    yield from stream_chat_tokens(prepared.messages, stats, temperature=general.GENERAL_TEMPERATURE, model=prepared.model)
+    keep = general.VISION_KEEP_ALIVE if prepared.model == general.VISION_MODEL else None  # the vision model gives memory back soon
+    yield from stream_chat_tokens(prepared.messages, stats, temperature=general.GENERAL_TEMPERATURE, model=prepared.model,
+                                  keep_alive=keep)
 
 
 @app.post("/chat")
@@ -1368,7 +1479,8 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
     except (AssistantError, requests.RequestException) as exc:
         tracing.finish(root, error=exc)
         raise dependency_error(exc) from exc
-    return {"session_id": prepared.session.id, "question": request.question.strip(), "answer": answer,
+    return {"session_id": prepared.session.id, "question": prepared.plan.search_query, "answer": answer,
+            "user_message_id": prepared.user_message_id, "speed": speed_info(stats),
             "model": prepared.model, "switched_to_vision": prepared.switched_to_vision}
 
 
@@ -1390,7 +1502,8 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
         root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
         try:
             yield sse("meta", {"session_id": prepared.session.id, "sources": [], "mode": "general",
-                               "model": prepared.model, "switched_to_vision": prepared.switched_to_vision})
+                               "model": prepared.model, "switched_to_vision": prepared.switched_to_vision,
+                               "user_message_id": prepared.user_message_id})
             for token in general_tokens(prepared, stats):
                 parts.append(token)
                 yield sse("token", {"text": token})
@@ -1399,7 +1512,7 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
                 raise AssistantError("Ollama returned an empty answer.")
             message = save_message(db, prepared.session, "assistant", answer)
             finished = True
-            yield sse("done", {"message_id": message.id, "session_id": prepared.session.id})
+            yield sse("done", {"message_id": message.id, "session_id": prepared.session.id, "speed": speed_info(stats)})
         except (AssistantError, requests.RequestException) as exc:
             error = exc
             yield sse("error", {"detail": dependency_error(exc).detail, "status": 503})

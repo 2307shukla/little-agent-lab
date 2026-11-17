@@ -1,11 +1,87 @@
-import { Fragment, ReactNode } from "react";
+import { Fragment, ReactNode, useState } from "react";
+import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
+import csharp from "highlight.js/lib/languages/csharp";
+import css from "highlight.js/lib/languages/css";
+import go from "highlight.js/lib/languages/go";
+import java from "highlight.js/lib/languages/java";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import kotlin from "highlight.js/lib/languages/kotlin";
+import markdown from "highlight.js/lib/languages/markdown";
+import php from "highlight.js/lib/languages/php";
+import powershell from "highlight.js/lib/languages/powershell";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import sql from "highlight.js/lib/languages/sql";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
+import yaml from "highlight.js/lib/languages/yaml";
 
 /**
- * Minimal, safe Markdown for model answers. It builds React elements only (never sets HTML),
+ * Minimal, safe Markdown for model answers. It builds React elements (never raw model HTML),
  * so model output cannot inject markup or scripts. Supports paragraphs, line breaks,
- * bullet and numbered lists, simple tables, **bold**, *italic*, `code`, and shows citations
- * such as [Page 2], [report.pdf, Page 3] or [Web 1] as small pills.
+ * bullet and numbered lists, simple tables, **bold**, *italic*, `code`, fenced code blocks
+ * with syntax highlighting and a Copy button, and shows citations such as [Page 2],
+ * [report.pdf, Page 3] or [Web 1] as small pills.
+ *
+ * Code highlighting is the one place HTML is inserted: highlight.js escapes the code itself
+ * and only adds its own <span class="hljs-..."> elements, so model text still can't add markup.
  */
+
+const LANGUAGES = { bash, c, cpp, csharp, css, go, java, javascript, json, kotlin, markdown, php, powershell, python, rust, sql, typescript, xml, yaml };
+for (const [name, language] of Object.entries(LANGUAGES)) hljs.registerLanguage(name, language);
+const ALIASES: Record<string, string> = {
+  sh: "bash", shell: "bash", zsh: "bash", console: "bash", js: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript",
+  py: "python", ps: "powershell", ps1: "powershell", pwsh: "powershell", html: "xml", svg: "xml", yml: "yaml", md: "markdown",
+  "c++": "cpp", cs: "csharp", "c#": "csharp", kt: "kotlin", rs: "rust", golang: "go", postgres: "sql", postgresql: "sql", mysql: "sql",
+};
+const LABELS: Record<string, string> = { cpp: "C++", csharp: "C#", javascript: "JavaScript", typescript: "TypeScript", xml: "HTML", powershell: "PowerShell", sql: "SQL", json: "JSON", yaml: "YAML", css: "CSS", php: "PHP" };
+
+function highlight(code: string, lang: string): { html: string; label: string } {
+  const name = ALIASES[lang.toLowerCase()] ?? lang.toLowerCase();
+  if (name && hljs.getLanguage(name)) {
+    return { html: hljs.highlight(code, { language: name, ignoreIllegals: true }).value, label: LABELS[name] ?? name[0].toUpperCase() + name.slice(1) };
+  }
+  if (code.length > 20000) return { html: escapeHtml(code), label: lang || "Code" };  // too long to guess the language quickly
+  const auto = hljs.highlightAuto(code);
+  return { html: auto.value, label: lang || (auto.language && auto.relevance > 5 ? LABELS[auto.language] ?? auto.language : "Code") };
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function CodeBlock({ code, lang, open }: { code: string; lang: string; open: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const { html, label } = highlight(code, lang);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      // Older phones or http: fall back to a hidden text area.
+      const area = document.createElement("textarea");
+      area.value = code;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  }
+  return (
+    <div className="md-codeblock">
+      <div className="md-codebar">
+        <span>{label}{open ? " · writing…" : ""}</span>
+        <button type="button" onClick={() => void copy()} disabled={open} aria-label="Copy code">{copied ? "✓ Copied" : "⧉ Copy"}</button>
+      </div>
+      <pre><code className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></pre>
+    </div>
+  );
+}
 
 const INLINE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\s\n][^*\n]*\*|_[^_\s\n][^_\n]*_|\[[^\]\n]*\b(?:Page|Web) \d+[^\]\n]*\])/g;
 
@@ -48,6 +124,18 @@ export default function Markdown({ text }: { text: string }) {
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
+    const fence = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)/);
+    if (fence) {
+      // Fenced code block. While an answer streams the closing fence may not have arrived yet.
+      const marker = fence[1];
+      const body: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith(marker)) body.push(lines[i++]);
+      const closed = i < lines.length;
+      if (closed) i++;
+      blocks.push(<CodeBlock key={key++} code={body.join("\n")} lang={fence[2] ?? ""} open={!closed} />);
+      continue;
+    }
     if (BULLET.test(line) || NUMBERED.test(line)) {
       const ordered = NUMBERED.test(line);
       const pattern = ordered ? NUMBERED : BULLET;
@@ -79,7 +167,8 @@ export default function Markdown({ text }: { text: string }) {
       continue;
     }
     const paragraph: string[] = [];
-    while (i < lines.length && lines[i].trim() && !BULLET.test(lines[i]) && !NUMBERED.test(lines[i]) && !/^#{1,4}\s/.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !BULLET.test(lines[i]) && !NUMBERED.test(lines[i]) && !/^#{1,4}\s/.test(lines[i])
+      && !/^\s*(`{3,}|~{3,})/.test(lines[i])) {
       paragraph.push(lines[i++]);
     }
     blocks.push(<p key={key++}>{withBreaks(paragraph, `p-${key}`)}</p>);

@@ -33,6 +33,10 @@ QUERY_REWRITE = _flag("QUERY_REWRITE", True)
 ENABLE_TOOLS = _flag("ENABLE_TOOLS", True)
 SHOW_REASONING = _flag("SHOW_REASONING", True)
 HISTORY_MESSAGES = int(os.getenv("HISTORY_MESSAGES", "4"))
+# How long Ollama keeps the answer model in memory after a question. Loading llama3.1:8b
+# takes 20-70 s on this kind of PC, so keeping it loaded makes the next answer start at once.
+# Uses about 5 GB of RAM while loaded; "0" unloads right away, "-1" keeps it forever.
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 HISTORY_CHARS = int(os.getenv("HISTORY_CHARS", "300"))  # long past answers are shortened in the prompt
 
 NOT_FOUND = "I cannot find that in the documents."
@@ -90,8 +94,10 @@ class Plan:
 
 
 def ollama_chat(messages: list[dict], *, model: str, stream: bool, tools: list | None = None,
-                options: dict | None = None, response_format: dict | None = None):
+                options: dict | None = None, response_format: dict | None = None, keep_alive: str | None = None):
     body: dict = {"model": model, "messages": messages, "stream": stream}
+    if keep_alive:
+        body["keep_alive"] = keep_alive
     if tools:
         body["tools"] = tools
     if options:
@@ -196,10 +202,11 @@ def build_answer_messages(question: str, history: list[tuple[str, str]], context
 
 
 def stream_chat_tokens(messages: list[dict], stats: dict | None = None, temperature: float = 0.2,
-                       model: str | None = None) -> Iterator[str]:
+                       model: str | None = None, keep_alive: str | None = None) -> Iterator[str]:
     """Yield answer text as Ollama produces it. If `stats` is given, it receives Ollama's
     final counters (prompt_eval_count, eval_count, total_duration, ...)."""
-    response = ollama_chat(messages, model=model or OLLAMA_MODEL, stream=True, options={"temperature": temperature})
+    response = ollama_chat(messages, model=model or OLLAMA_MODEL, stream=True, options={"temperature": temperature},
+                           keep_alive=keep_alive or OLLAMA_KEEP_ALIVE)
     try:
         for line in response.iter_lines():
             if not line:
@@ -263,3 +270,40 @@ class ReasoningSplitter:
     def flush(self) -> list[tuple[str, str]]:
         rest, self.buffer = self.buffer, ""
         return [(self.mode, rest)] if rest else []
+
+
+# --- Speed ------------------------------------------------------------------------------
+
+_warming: set[str] = set()
+
+
+def warm_up(model: str | None = None, keep_alive: str | None = None) -> bool:
+    """Load a model into memory without generating anything, in the background, so the next
+    question doesn't wait for it. Returns False if that model is already being loaded."""
+    import threading
+    model = model or OLLAMA_MODEL
+    if model in _warming:
+        return False
+    _warming.add(model)
+
+    def load():
+        try:
+            requests.post(f"{OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": keep_alive or OLLAMA_KEEP_ALIVE},
+                          timeout=(5, 300))
+        except requests.RequestException as exc:
+            print(f"Model warm-up skipped ({model}): {type(exc).__name__}")
+        finally:
+            _warming.discard(model)
+
+    threading.Thread(target=load, name=f"warm-{model}", daemon=True).start()
+    return True
+
+
+def speed_info(stats: dict) -> dict | None:
+    """Tokens per second and timings from Ollama's final counters, for the answer footer."""
+    tokens, eval_ns = stats.get("eval_count"), stats.get("eval_duration")
+    if not tokens or not eval_ns:
+        return None
+    return {"tokens": tokens, "tokens_per_second": round(tokens / (eval_ns / 1e9), 1),
+            "seconds": round((stats.get("total_duration") or 0) / 1e9, 1),
+            "load_seconds": round((stats.get("load_duration") or 0) / 1e9, 1)}

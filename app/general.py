@@ -27,20 +27,27 @@ GENERAL_HISTORY_CHARS = int(os.getenv("GENERAL_HISTORY_CHARS", "2000"))
 GENERAL_TEMPERATURE = float(os.getenv("GENERAL_TEMPERATURE", "0.5"))
 GENERAL_MAX_QUESTION = 4000
 VISION_MODEL = os.getenv("VISION_MODEL", "qwen2.5vl:3b")
+VISION_KEEP_ALIVE = os.getenv("VISION_KEEP_ALIVE", "2m")
 
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024        # per photo, after base64 decoding
 IMAGE_MAX_SIDE = 1600                    # stored and sent at most this size (phone photos are huge)
 IMAGE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.jpg$")
 PHOTO_ONLY_QUESTION = "What is in this photo?"
+INSTRUCTIONS_KEY = "chat_instructions"
+MAX_INSTRUCTIONS = 1500
 
 
 class ChatInputError(ValueError):
     """Bad input from the user (e.g. not an image); shown to them as is."""
 
 
-def system_prompt(model: str, today: date | None = None) -> str:
+def system_prompt(model: str, today: date | None = None, instructions: str = "") -> str:
     today = today or date.today()
+    custom = (
+        "\n\nThe user's custom instructions (about them and how they like answers). Follow them unless they "
+        f"conflict with being honest and safe:\n<custom_instructions>\n{instructions.strip()}\n</custom_instructions>"
+    ) if instructions.strip() else ""
     return (
         "You are Little Agent Lab's assistant, a helpful AI model running privately on the user's own computer "
         f"({model}). Answer clearly and directly. Use Markdown when it helps: short lists, tables, and "
@@ -50,7 +57,7 @@ def system_prompt(model: str, today: date | None = None) -> str:
         "In this mode you cannot see the user's documents and have no internet access; for questions about "
         "their files, suggest the document chat. "
         f"Today's date is {today.isoformat()}."
-    )
+    ) + custom
 
 
 def clip(text: str) -> str:
@@ -60,12 +67,13 @@ def clip(text: str) -> str:
 
 
 def build_messages(question: str, history: list[tuple[str, str]], model: str = OLLAMA_MODEL,
-                   images: list[str] | None = None, history_images: dict[int, list[str]] | None = None) -> list[dict]:
+                   images: list[str] | None = None, history_images: dict[int, list[str]] | None = None,
+                   instructions: str = "") -> list[dict]:
     """history_images maps a history index to base64 photos for that (user) message; only the
     latest photo message is sent again, to keep the prompt small."""
     recent = history[-GENERAL_HISTORY_MESSAGES:]
     offset = len(history) - len(recent)
-    messages = [{"role": "system", "content": system_prompt(model)}]
+    messages = [{"role": "system", "content": system_prompt(model, instructions=instructions)}]
     for i, (role, content) in enumerate(recent):
         message = {"role": role, "content": clip(content)}
         if history_images and (i + offset) in history_images:
