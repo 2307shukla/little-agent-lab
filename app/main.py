@@ -22,7 +22,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import datasets, figures, insights, models, reranker, safety, tracing, voice, websearch
+from . import datasets, figures, insights, migrations, models, reranker, safety, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -158,22 +158,9 @@ def extract_pdf_page_texts(pdf_bytes: bytes) -> list[str]:
     return page_texts
 
 
-def add_missing_columns():
-    # create_all() never alters existing tables; add columns introduced after the first release.
-    if engine.dialect.name == "postgresql":
-        with engine.begin() as connection:
-            connection.execute(text(
-                "ALTER TABLE documents ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ"
-            ))
-            # Workspace chats span several documents.
-            connection.execute(text("ALTER TABLE chat_sessions ALTER COLUMN document_id DROP NOT NULL"))
-            connection.execute(text("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS document_ids TEXT"))
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    add_missing_columns()
+    migrations.migrate()  # Alembic: creates or upgrades the schema, adopting older databases
     os.makedirs(storage_path, exist_ok=True)
     tracing.setup()
     reranker.warm_up_in_background()
