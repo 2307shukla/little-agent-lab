@@ -2,6 +2,7 @@
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Markdown from "./Markdown";
+import ResultChart, { chartPoints } from "./ResultChart";
 
 const BUILD_API = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 // Opened through the HTTPS gateway (e.g. from a phone): the API is on the same address under /api.
@@ -1657,15 +1658,23 @@ export default function Home() {
               ) : (
                 <div className="bubble assistant">
                   <div className="answer-text"><Markdown text={a.answer ?? ""} /></div>
-                  {a.result?.kind === "table" && Array.isArray(a.result.data) ? (
-                    <div className="result-table-wrap">
-                      <table className="result-table">
-                        <thead><tr>{(a.result.columns ?? []).map((c) => <th key={c}>{c}</th>)}</tr></thead>
-                        <tbody>{a.result.data.slice(0, 20).map((row: any[], i: number) => <tr key={i}>{row.map((cell, j) => <td key={j}>{String(cell ?? "")}</td>)}</tr>)}</tbody>
-                      </table>
-                      {(a.result.rows ?? 0) > 20 && <p className="thread-empty">Showing 20 of {a.result.rows} rows.</p>}
-                    </div>
-                  ) : a.result ? <p className="result-value"><span className="step">RESULT</span> {a.result.text}</p> : null}
+                  {a.result?.kind === "table" && Array.isArray(a.result.data) ? (() => {
+                    const table = (
+                      <div className="result-table-wrap">
+                        <table className="result-table">
+                          <thead><tr>{(a.result.columns ?? []).map((c) => <th key={c}>{c}</th>)}</tr></thead>
+                          <tbody>{a.result.data.slice(0, 20).map((row: any[], i: number) => <tr key={i}>{row.map((cell, j) => <td key={j}>{String(cell ?? "")}</td>)}</tr>)}</tbody>
+                        </table>
+                        {(a.result.rows ?? 0) > 20 && <p className="thread-empty">Showing 20 of {a.result.rows} rows.</p>}
+                      </div>
+                    );
+                    return chartPoints(a.result.columns, a.result.data) ? (
+                      <>
+                        <ResultChart columns={a.result.columns} data={a.result.data} />
+                        <details className="reasoning"><summary>Show table</summary>{table}</details>
+                      </>
+                    ) : table;
+                  })() : a.result ? <p className="result-value"><span className="step">RESULT</span> {a.result.text}</p> : null}
                   {a.code && <details className="reasoning"><summary>Show code{a.attempts && a.attempts > 1 ? ` (fixed after ${a.attempts - 1} failed attempt)` : ""}</summary><pre className="code-block">{a.code}</pre></details>}
                 </div>
               )}

@@ -148,6 +148,8 @@ Upload a `.csv` or `.xlsx` file in the **Ask a spreadsheet** panel and ask quest
 
 If the code fails (for example a misspelt column), the error goes back to the model once so it can fix it.
 
+**Charts:** when the result is a label and one number for 2–30 rows (say revenue by region or by month), it is drawn as a chart from the computed numbers: horizontal bars for categories, a line for dates, months and quarters (put in calendar order). Hover or use the arrow keys for exact values; the table is under **Show table**.
+
 **Spreadsheet chats:** every question starts or continues a saved chat about that spreadsheet, shown as chips under the column list (**+ New chat** starts another, × deletes one). Follow-ups like "and what was that region's total?" work because the code model sees the chat's last 3 questions and results; every number is still computed again from the file. Deleting a spreadsheet deletes its chats. API: `POST /chat/data` with `{"dataset_id", "question", "session_id"}` and `GET /chat/data/sessions?dataset_id=`.
 
 **How the sandbox is isolated** (model-written code is treated as untrusted):

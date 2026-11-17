@@ -321,6 +321,23 @@
 .modal-row{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
 .modal-row .modal-count{font:11px Consolas,monospace;color:var(--muted);margin-right:auto}
 .modal-error{font-size:12px;color:#c0603e}.modal-ok{font-size:12px;color:#5aa33f}
+.result-chart{--series-1:#2a78d6;margin:10px 0 6px}
+.result-chart figcaption{font-size:12px;font-weight:600;color:var(--ink,#152322);margin-bottom:6px}
+.result-chart-body{position:relative;width:100%}
+.result-chart svg{display:block;overflow:visible;font:11px 'Segoe UI',Arial,sans-serif}
+.result-chart svg:focus{outline:none}.result-chart svg:focus-visible,.chart-row:focus-visible{outline:2px solid var(--series-1);outline-offset:2px}
+.chart-bar{fill:var(--series-1)}.chart-row.on .chart-bar{opacity:.82}
+.chart-hit{fill:transparent}.chart-row{cursor:default;outline:none}
+.chart-line{fill:none;stroke:var(--series-1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.chart-dot{fill:var(--series-1);stroke:var(--surface-2,#fbfcf9);stroke-width:2}
+.chart-label{fill:var(--muted,#5d6b64)}.chart-value{fill:var(--ink,#152322);font-weight:600}
+.chart-tick{fill:var(--muted,#72807b);font-size:10px}
+.chart-grid,.chart-axis{stroke:var(--line,#dce4de);stroke-width:1}
+.chart-crosshair{stroke:var(--muted,#72807b);stroke-width:1}
+.chart-tip{position:absolute;top:0;right:0;background:var(--surface,#fff);border:1px solid var(--line,#dce4de);border-radius:6px;padding:3px 8px;font-size:12px;box-shadow:0 2px 8px #0001;pointer-events:none;color:var(--muted,#5d6b64)}
+.chart-tip strong{color:var(--ink,#152322)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .result-chart{--series-1:#3987e5}}
+:root[data-theme="dark"] .result-chart{--series-1:#3987e5}
 .memory-note{font-size:12px;color:var(--muted,#5d6b64);background:var(--surface-2,#f4f8ef);border-radius:8px;padding:5px 9px;margin-bottom:8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .memory-note.warn{color:#9a5a2c;background:#fbf1e7}
 .memory-note button{border:0;background:none;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;padding:0}
