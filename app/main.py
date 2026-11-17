@@ -22,7 +22,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import figures, insights, models, reranker, safety, tracing, voice
+from . import datasets, figures, insights, models, reranker, safety, tracing, voice
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -191,6 +191,7 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title="Little Agent Lab API", lifespan=lifespan)
+app.include_router(datasets.router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],

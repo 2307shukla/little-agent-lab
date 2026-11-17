@@ -1,0 +1,223 @@
+"""Data analysis over CSV and Excel files.
+
+The model never computes numbers itself. For each question it writes pandas code, the code
+runs in the isolated sandbox service (no network, read-only filesystem, resource limits,
+code checks), and the model then explains the computed result in plain language. If the
+code fails, the error goes back to the model once so it can fix its own mistake.
+
+Uploaded spreadsheets are parsed only inside the sandbox, never by the API process.
+"""
+
+import json
+import os
+import re
+import uuid
+
+import requests
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from . import models, safety, tracing
+from .assistant import OLLAMA_MODEL, AssistantError, ollama_chat
+from .database import SessionLocal
+
+router = APIRouter()
+
+DATASET_DIR = os.path.abspath(os.getenv("DATASET_DIR", "data/datasets"))
+SANDBOX_URL = os.getenv("SANDBOX_URL", "").rstrip("/")
+MAX_DATASET_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
+MAX_ATTEMPTS = 2
+MAX_CODE_CHARS = 4000
+EXTENSIONS = {".csv": ".csv", ".tsv": ".csv", ".txt": ".csv", ".xlsx": ".xlsx", ".xlsm": ".xlsx"}
+
+CODE_SYSTEM = """You write Python pandas code that answers a question about a table.
+A pandas DataFrame named df is already loaded. pd (pandas) and np (numpy) are available.
+Rules:
+- Assign the final answer to a variable named result (a number, string, list, Series or DataFrame).
+- No import statements, no file or network access, no eval/query/format, no attributes starting with _.
+- Use the exact column names given. Keep it short.
+Reply with only the code in one ```python block."""
+
+EXPLAIN_SYSTEM = """You explain the result of a data analysis to a busy reader in one to three sentences.
+Use only the computed result shown; never invent or recompute numbers. Mention units or
+column names when helpful. If the result is a table, summarise its key rows."""
+
+
+class DatasetQuestion(BaseModel):
+    question: str = Field(min_length=3, max_length=1000)
+
+
+class SandboxError(Exception):
+    """The sandbox service could not be reached or failed; the message is user-safe."""
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def enabled() -> bool:
+    return bool(SANDBOX_URL)
+
+
+def sandbox_call(action: str, payload: dict, timeout: int = 60) -> dict:
+    if not enabled():
+        raise SandboxError("Data analysis is not configured (SANDBOX_URL is not set).")
+    try:
+        response = requests.post(f"{SANDBOX_URL}/{action}", json=payload, timeout=(5, timeout))
+        if response.status_code == 404:
+            raise SandboxError("The data file is missing from the sandbox.")
+        response.raise_for_status()
+        return response.json()
+    except (requests.RequestException, ValueError) as exc:
+        print(f"Sandbox call failed: {type(exc).__name__}: {exc}")
+        raise SandboxError("Could not reach the analysis sandbox. Is the sandbox container running?") from exc
+
+
+def dataset_json(dataset: models.Dataset) -> dict:
+    schema = json.loads(dataset.schema_json)
+    return {"dataset_id": dataset.id, "filename": dataset.filename, "rows": dataset.rows,
+            "columns": schema.get("columns", []), "sheets": schema.get("sheets"),
+            "preview": schema.get("preview"), "created_at": dataset.created_at}
+
+
+def describe_columns(schema: dict) -> str:
+    lines = []
+    for column in schema.get("columns", []):
+        examples = ", ".join(repr(v) for v in column.get("examples", []))
+        lines.append(f"- {column['name']!r} ({column['dtype']}), e.g. {examples}")
+    return "\n".join(lines)
+
+
+def extract_code(text: str) -> str:
+    match = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+    code = (match.group(1) if match else text).strip()
+    return code[:MAX_CODE_CHARS]
+
+
+@router.get("/datasets")
+def list_datasets(db: Session = Depends(get_db)):
+    rows = db.query(models.Dataset).order_by(models.Dataset.created_at.desc()).limit(50).all()
+    return [{"dataset_id": d.id, "filename": d.filename, "rows": d.rows, "created_at": d.created_at} for d in rows]
+
+
+@router.get("/datasets/{dataset_id}")
+def get_dataset(dataset_id: int, db: Session = Depends(get_db)):
+    dataset = db.get(models.Dataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return dataset_json(dataset)
+
+
+@router.post("/datasets", status_code=201)
+async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    filename = (file.filename or "data.csv").replace("\\", "/").split("/")[-1]
+    extension = os.path.splitext(filename.lower())[1]
+    if extension not in EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Upload a CSV or Excel (.xlsx) file")
+    data = await file.read(MAX_DATASET_BYTES + 1)
+    if len(data) > MAX_DATASET_BYTES:
+        raise HTTPException(status_code=413, detail=f"File exceeds {MAX_DATASET_BYTES // (1024 * 1024)} MB limit")
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty")
+    if EXTENSIONS[extension] == ".xlsx" and not data.startswith(b"PK"):
+        raise HTTPException(status_code=400, detail="File does not look like an Excel workbook")
+    os.makedirs(DATASET_DIR, exist_ok=True)
+    object_key = f"{uuid.uuid4().hex}{EXTENSIONS[extension]}"
+    path = os.path.join(DATASET_DIR, object_key)
+    with open(path, "wb") as stored:
+        stored.write(data)
+    try:
+        info = sandbox_call("inspect", {"file": object_key})
+    except SandboxError as exc:
+        os.remove(path)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not info.get("ok"):
+        os.remove(path)
+        raise HTTPException(status_code=422, detail=f"Could not read this file as a table: {info.get('error', 'unknown error')}")
+    schema = {"columns": info["columns"], "sheets": info.get("sheets"), "preview": info.get("preview")}
+    dataset = models.Dataset(filename=filename, object_key=object_key, rows=info["rows"], schema_json=json.dumps(schema))
+    db.add(dataset)
+    db.commit()
+    return dataset_json(dataset)
+
+
+def generate_code(question: str, dataset: models.Dataset, schema: dict, previous: list[dict], parent) -> str:
+    content = (f"Table {dataset.filename!r} has {dataset.rows} rows and these columns:\n"
+               f"{describe_columns(schema)}\n\nQuestion: {question}")
+    messages = [{"role": "system", "content": CODE_SYSTEM}, {"role": "user", "content": content}]
+    for attempt in previous:  # self-repair: show the model its failed code and the error
+        messages += [{"role": "assistant", "content": f"```python\n{attempt['code']}\n```"},
+                     {"role": "user", "content": f"That failed with: {attempt['error']}\nFix the code. Reply with only the code."}]
+    span = tracing.start("write-code", "LLM", parent, input_value=question, **{"analysis.attempt": len(previous) + 1})
+    try:
+        reply = ollama_chat(messages, model=OLLAMA_MODEL, stream=False, options={"temperature": 0}).json()
+        code = extract_code(reply.get("message", {}).get("content", ""))
+        tracing.set_llm(span, OLLAMA_MODEL, messages, code, reply)
+        tracing.finish(span, output=code)
+        return code
+    except (AssistantError, ValueError) as exc:
+        tracing.finish(span, error=exc)
+        raise
+
+
+def explain(question: str, code: str, result: dict, parent) -> str:
+    shown = result.get("text", "")[:3000]
+    if result.get("kind") == "table" and result.get("rows", 0) > 50:
+        shown += f"\n(first 50 of {result['rows']} rows shown)"
+    messages = [{"role": "system", "content": EXPLAIN_SYSTEM},
+                {"role": "user", "content": f"Question: {question}\nCode:\n{code}\nComputed result:\n{shown}"}]
+    span = tracing.start("explain", "LLM", parent, input_value=question)
+    reply = ollama_chat(messages, model=OLLAMA_MODEL, stream=False, options={"temperature": 0.1}).json()
+    answer = reply.get("message", {}).get("content", "").strip()
+    tracing.set_llm(span, OLLAMA_MODEL, messages, answer, reply)
+    tracing.finish(span, output=answer)
+    return answer
+
+
+@router.post("/datasets/{dataset_id}/ask")
+def ask_dataset(dataset_id: int, request: DatasetQuestion, http_request: Request, db: Session = Depends(get_db)):
+    dataset = db.get(models.Dataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    client_id = http_request.client.host if http_request.client else "unknown"
+    wait = safety.check_rate_limit(client_id)
+    if wait is not None:
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)},
+                            detail=f"Too many questions. Please wait {wait} seconds and try again.")
+    if safety.injection_reason(request.question):
+        raise HTTPException(status_code=400, detail=safety.GUARDRAIL_MESSAGE)
+
+    question = request.question.strip()
+    schema = json.loads(dataset.schema_json)
+    root = tracing.start("analyse", "CHAIN", input_value=question, **{"dataset.id": dataset.id,
+                                                                      "dataset.filename": dataset.filename})
+    attempts: list[dict] = []
+    try:
+        for _ in range(MAX_ATTEMPTS):
+            code = generate_code(question, dataset, schema, attempts, root)
+            span = tracing.start("sandbox-run", "TOOL", root, input_value=code, **{"tool.name": "pandas_sandbox"})
+            outcome = sandbox_call("run", {"file": dataset.object_key, "code": code})
+            tracing.finish(span, output=json.dumps(outcome)[:4000], error=None if outcome.get("ok") else outcome.get("error"))
+            if outcome.get("ok"):
+                answer = explain(question, code, outcome["result"], root)
+                tracing.finish(root, output=answer)
+                return {"dataset_id": dataset.id, "question": question, "answer": answer, "code": code,
+                        "result": outcome["result"], "attempts": len(attempts) + 1,
+                        "failed_attempts": attempts}
+            attempts.append({"code": code, "error": outcome.get("error", "unknown error"),
+                             "kind": outcome.get("kind")})
+        tracing.finish(root, error=attempts[-1]["error"])
+        raise HTTPException(status_code=422, detail={
+            "message": "The generated analysis did not run. Try rephrasing the question with exact column names.",
+            "attempts": attempts})
+    except SandboxError as exc:
+        tracing.finish(root, error=exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AssistantError as exc:
+        tracing.finish(root, error=exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc

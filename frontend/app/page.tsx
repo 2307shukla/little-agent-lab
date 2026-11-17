@@ -32,6 +32,10 @@ type ChatMessage = {
 };
 type SessionRow = { session_id: string; title: string; updated_at: string; document_ids?: number[] | null };
 type ChatScope = "document" | "workspace";
+type DatasetRow = { dataset_id: number; filename: string; rows: number };
+type DatasetDetail = DatasetRow & { columns: { name: string; dtype: string }[] };
+type AnalysisResult = { kind: string; rows?: number; columns?: string[]; data: any; text: string };
+type Analysis = { id: string; question: string; answer?: string; code?: string; result?: AnalysisResult; attempts?: number; error?: string; pending?: boolean };
 type Entity = { name: string; type: string; detail?: string };
 type TimelineEvent = { date: string; event: string; page?: number | null };
 type Insights = {
@@ -98,6 +102,77 @@ export default function Home() {
   const threadEndRef = useRef<HTMLDivElement>(null);
 
   const [insights, setInsights] = useState<Insights | null>(null);
+  const [datasets, setDatasets] = useState<DatasetRow[]>([]);
+  const [dataset, setDataset] = useState<DatasetDetail | null>(null);
+  const [dataQuestion, setDataQuestion] = useState("");
+  const [analyses, setAnalyses] = useState<Analysis[]>([]);
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataError, setDataError] = useState("");
+  const dataInputRef = useRef<HTMLInputElement>(null);
+
+  const openDataset = useCallback(async (datasetId: number) => {
+    const response = await fetch(`${API}/datasets/${datasetId}`);
+    if (!response.ok) return;
+    setDataset(await response.json());
+    setAnalyses([]);
+    setDataError("");
+  }, []);
+
+  useEffect(() => {
+    fetch(`${API}/datasets`).then((r) => (r.ok ? r.json() : [])).then((rows: DatasetRow[]) => {
+      setDatasets(rows);
+      if (rows.length) void openDataset(rows[0].dataset_id);
+    }).catch(() => setDatasets([]));
+  }, [openDataset]);
+
+  async function uploadDataset(event: ChangeEvent<HTMLInputElement>) {
+    const chosen = event.target.files?.[0];
+    event.target.value = "";
+    if (!chosen) return;
+    setDataBusy(true);
+    setDataError("");
+    try {
+      const body = new FormData();
+      body.append("file", chosen);
+      const response = await fetch(`${API}/datasets`, { method: "POST", body });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail ?? "Could not read this file.");
+      setDatasets((rows) => [payload, ...rows]);
+      setDataset(payload);
+      setAnalyses([]);
+    } catch (cause) {
+      setDataError(cause instanceof Error ? cause.message : "Could not read this file.");
+    } finally {
+      setDataBusy(false);
+    }
+  }
+
+  async function askDataset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = dataQuestion.trim();
+    if (!dataset || !text || dataBusy) return;
+    const id = nextId();
+    setDataBusy(true);
+    setDataError("");
+    setDataQuestion("");
+    setAnalyses((rows) => [{ id, question: text, pending: true }, ...rows]);
+    const update = (patch: Partial<Analysis>) => setAnalyses((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+    try {
+      const response = await fetch(`${API}/datasets/${dataset.dataset_id}/ask`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        const detail = typeof payload.detail === "string" ? payload.detail : payload.detail?.message;
+        throw new Error(detail ?? "Could not analyse this question.");
+      }
+      update({ pending: false, answer: payload.answer, code: payload.code, result: payload.result, attempts: payload.attempts });
+    } catch (cause) {
+      update({ pending: false, error: cause instanceof Error ? cause.message : "Could not analyse this question." });
+    } finally {
+      setDataBusy(false);
+    }
+  }
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -703,6 +778,63 @@ export default function Home() {
           {askError && <p className="ask-error" role="alert">{askError}</p>}
         </section>
       )}
+      <section className="panel data-panel" aria-label="Spreadsheet analysis">
+        <div className="panel-heading">
+          <div><span className="step">DATA ANALYSIS</span><h2>Ask a spreadsheet</h2></div>
+          <div className="chat-controls">
+            <input ref={dataInputRef} className="file-input" type="file" accept=".csv,.tsv,.xlsx,.xlsm" onChange={(event) => void uploadDataset(event)} aria-label="Choose a CSV or Excel file" />
+            <button className="ghost-button" type="button" onClick={() => dataInputRef.current?.click()} disabled={dataBusy}>↑ Upload CSV / Excel</button>
+          </div>
+        </div>
+        <p className="thread-empty">Questions are answered by pandas code that runs in an isolated sandbox, so the numbers are computed, not guessed. The code is shown with every answer.</p>
+        {datasets.length > 0 && (
+          <div className="entity-chips dataset-chips">
+            {datasets.map((row) => (
+              <button type="button" key={row.dataset_id} className={`doc-chip ${dataset?.dataset_id === row.dataset_id ? "on" : ""}`} onClick={() => void openDataset(row.dataset_id)} disabled={dataBusy}>
+                {row.filename} · {row.rows} rows
+              </button>
+            ))}
+          </div>
+        )}
+        {dataset && (
+          <>
+            <p className="dataset-columns"><span className="step">COLUMNS</span> {dataset.columns.map((c) => c.name).join(" · ")}</p>
+            <form className="question-form" onSubmit={askDataset}>
+              <div className="question-row">
+                <input value={dataQuestion} onChange={(event) => setDataQuestion(event.target.value)} placeholder="e.g. Which region had the highest total revenue?" maxLength={1000} autoComplete="off" aria-label="Question about the spreadsheet" />
+                <button className="ask-button" type="submit" disabled={!dataQuestion.trim() || dataBusy}>{dataBusy ? "Working…" : "Analyse"}<span aria-hidden="true">↗</span></button>
+              </div>
+            </form>
+          </>
+        )}
+        {dataError && <p className="ask-error" role="alert">{dataError}</p>}
+        <div className="analyses">
+          {analyses.map((a) => (
+            <div className="analysis" key={a.id}>
+              <div className="bubble user">{a.question}</div>
+              {a.pending ? (
+                <div className="answer-loading"><span className="spinner" /><span>Writing pandas code and running it in the sandbox…</span></div>
+              ) : a.error ? (
+                <p className="ask-error" role="alert">{a.error}</p>
+              ) : (
+                <div className="bubble assistant">
+                  <p className="answer-text">{a.answer}</p>
+                  {a.result?.kind === "table" && Array.isArray(a.result.data) ? (
+                    <div className="result-table-wrap">
+                      <table className="result-table">
+                        <thead><tr>{(a.result.columns ?? []).map((c) => <th key={c}>{c}</th>)}</tr></thead>
+                        <tbody>{a.result.data.slice(0, 20).map((row: any[], i: number) => <tr key={i}>{row.map((cell, j) => <td key={j}>{String(cell ?? "")}</td>)}</tr>)}</tbody>
+                      </table>
+                      {(a.result.rows ?? 0) > 20 && <p className="thread-empty">Showing 20 of {a.result.rows} rows.</p>}
+                    </div>
+                  ) : a.result ? <p className="result-value"><span className="step">RESULT</span> {a.result.text}</p> : null}
+                  <details className="reasoning"><summary>Show code{a.attempts && a.attempts > 1 ? ` (fixed after ${a.attempts - 1} failed attempt)` : ""}</summary><pre className="code-block">{a.code}</pre></details>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
       <section className="panel history-panel">
         <div className="panel-heading">
           <div><span className="step">YOUR WORKSPACE</span><h2>Recent documents</h2></div>

@@ -53,6 +53,19 @@ class DocumentInsight(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Dataset(Base):
+    """An uploaded CSV or Excel file for data analysis. Columns are read by the sandbox."""
+
+    __tablename__ = "datasets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    object_key: Mapped[str] = mapped_column(String(100), unique=True)
+    rows: Mapped[int] = mapped_column(Integer, default=0)
+    schema_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
 

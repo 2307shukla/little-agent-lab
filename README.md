@@ -72,6 +72,32 @@ After a PDF is processed, the worker runs a background "deep dive" with the answ
 
 During processing, each page is checked for embedded images and for charts drawn with vector shapes. Each figure is rendered and described by a local vision model (`VISION_MODEL`, default `qwen2.5vl:3b`, about 3 GB): title, axes, readable values and the trend. The description is added to that page as `[Figure N on page P] …`, so chart values can be searched, reranked and cited. Small images (logos, icons) and repeated images are skipped, at most 12 figures per document are described, and a failed description never fails processing. `llama3.2-vision` does not run on Ollama for Windows ARM (unsupported `mllama` architecture), and at 11B it would not fit beside the chat model in 16 GB anyway. Set `VISION_ENABLED=false` to turn this off.
 
+## Spreadsheet analysis (CSV / Excel)
+
+Upload a `.csv` or `.xlsx` file in the **Ask a spreadsheet** panel and ask questions in plain language. The model never computes numbers itself:
+
+1. It writes short pandas code for the question, given the column names, types and example values.
+2. The code runs in the `sandbox` container against your file, and the computed result comes back as a value or table.
+3. A second short call explains the result in one to three sentences. The code is shown with every answer.
+
+If the code fails (for example a misspelt column), the error goes back to the model once so it can fix it.
+
+**How the sandbox is isolated** (model-written code is treated as untrusted):
+- **Network:** it is only on an internal Docker network, so it cannot reach the internet, Postgres, Redis or Ollama.
+- **Container lockdown:** read-only filesystem, all Linux capabilities dropped, `no-new-privileges`, non-root user, 1 GB memory, 1 CPU and 128 processes. Spreadsheets are mounted read-only, and only plain file names can be requested.
+- **Per-run limits:** each run is a fresh process with 15 s of CPU, 20 s of wall time, a 768 MB memory cap and no file writes.
+- **Code check before running:** no imports, no file, network, process or reflection functions (`open`, `eval`, `exec`, `getattr`…), no `_` attributes, no `.format()`, no pandas or numpy file I/O, and only pandas (`pd`), numpy (`np`) and a few safe built-ins.
+- **File parsing:** uploaded spreadsheets are parsed only inside the sandbox, never by the API.
+
+Sandbox tests (escape attempts, path tricks, an infinite loop and a memory bomb) run inside the sandbox image:
+
+```powershell
+docker build -t little-agent-lab-sandbox sandbox
+docker run --rm -v "${PWD}/sandbox:/t" -w /t --network none --read-only --tmpfs /tmp --entrypoint sh little-agent-lab-sandbox -c "pip install -q --user pytest && python -m pytest -q"
+```
+
+`evaluation/fixtures/sales_2026.csv` is a synthetic 72-row sales table for trying it out.
+
 ## Voice
 
 Voice is **optional** because the speech service holds about 1.6 GB of RAM. Start it with `.\start.ps1 -Voice` or `docker compose --profile voice up -d`, and stop it with `docker compose stop speech`. The 🎙 and 🔊 buttons appear within 30 seconds of voice becoming ready and disappear when it stops.
@@ -123,7 +149,7 @@ docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c
 
 ## Notes
 
-- All published ports (3000, 6006, 8000, 5432, 6333, 6379) are bound to `127.0.0.1`, so they are not reachable from other machines on your network.
+- All published ports (3000, 6006, 8000, 5432, 6333, 6379) are bound to `127.0.0.1`; the sandbox publishes none, so they are not reachable from other machines on your network.
 - If the worker stops mid-job, the document stays in `processing`. After `STALE_PROCESSING_MINUTES` (default 15) the dashboard's retry is allowed again.
 - `NEXT_PUBLIC_API_BASE_URL` is baked into the frontend at build time. Change it under `frontend.build.args` in `docker-compose.yml` and rebuild.
 
