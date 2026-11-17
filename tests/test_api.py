@@ -164,3 +164,13 @@ def test_ask_requires_completed_document(client):
     doc_id = add_document(status="uploaded")
     r = client.post(f"/documents/{doc_id}/ask", json={"question": "anything?"})
     assert r.status_code == 409
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("Here is a summary of the source text in three concise sentences: The studio grew.", "The studio grew."),
+    ("Here's a three-sentence summary: Revenue rose. Costs fell.", "Revenue rose. Costs fell."),
+    ("The invoice totals 420 dollars.", "The invoice totals 420 dollars."),
+    ("Here is a summary:", "Here is a summary:"),  # nothing would be left, so keep it
+])
+def test_summary_preamble_is_removed(raw, expected):
+    assert main.strip_preamble(raw) == expected

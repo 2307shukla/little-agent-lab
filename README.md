@@ -57,6 +57,18 @@ The script calls only your local API and writes a report to `evaluation/report.j
 
 The API and worker run inside Docker, which avoids host Python package restrictions. Tesseract OCR runs locally inside those containers. Redis carries background jobs; PostgreSQL stores document state; Qdrant stores vectors. Both API and worker connect to Ollama at `host.docker.internal:11434`. If processing cannot reach Ollama, the Ollama server must be configured to listen on an address reachable from Docker Desktop.
 
+## Screenshots
+
+| Light | Dark (follows Windows, or use the ◐ button) |
+|---|---|
+| ![Little Agent Lab in light mode](docs/screenshots/light.png) | ![Little Agent Lab in dark mode](docs/screenshots/dark.png) |
+
+The screenshots use the fictional fixtures in `evaluation/fixtures/`. To retake them with the app running:
+
+```powershell
+& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --headless=new --hide-scrollbars --window-size=1280,2200 --virtual-time-budget=15000 --screenshot="$PWD\docs\screenshots\light.png" http://localhost:3000
+```
+
 ## How a question is answered
 
 1. **Plan:** for follow-ups, a fast Ollama call rewrites the question into a standalone search query using the chat history (rewrites that add new facts or numbers are rejected). Questions about the workspace itself ("how many documents have I uploaded?") call the `get_document_list` tool instead.

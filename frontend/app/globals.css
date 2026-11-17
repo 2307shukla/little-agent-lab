@@ -103,3 +103,9 @@
 :root[data-theme="dark"] .scope-toggle button.active,:root[data-theme="dark"] .submit,:root[data-theme="dark"] .ask-button{background:var(--deep);color:#fff}
 :root[data-theme="dark"] .brand,:root[data-theme="dark"] .status-button,:root[data-theme="dark"] .theme-button,:root[data-theme="dark"] .local-badge{color:var(--text-2)}
 :root[data-theme="dark"] .dropzone.dragging{background:#22331f;border-color:#6d934d}
+
+/* Even spacing between stacked panels. Earlier rules pulled each panel up by 46px, which
+   overlapped panels once several were shown. */
+.workspace{padding-bottom:18px}
+.insights-panel,.ask-panel,.data-panel,.history-panel{margin-top:0;margin-bottom:18px}
+@media(max-width:760px){.workspace{padding-bottom:13px}.insights-panel,.ask-panel,.data-panel,.history-panel{margin-top:0;margin-bottom:13px}}
