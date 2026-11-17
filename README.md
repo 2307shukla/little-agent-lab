@@ -93,7 +93,7 @@ Sandbox tests (escape attempts, path tricks, an infinite loop and a memory bomb)
 
 ```powershell
 docker build -t little-agent-lab-sandbox sandbox
-docker run --rm -v "${PWD}/sandbox:/t" -w /t --network none --read-only --tmpfs /tmp --entrypoint sh little-agent-lab-sandbox -c "pip install -q --user pytest && python -m pytest -q"
+docker run --rm -v "${PWD}/sandbox:/t" -w /t --read-only --tmpfs /tmp --entrypoint sh little-agent-lab-sandbox -c "PYTHONUSERBASE=/tmp/u pip install -q --user pytest && PYTHONUSERBASE=/tmp/u python -m pytest -q"
 ```
 
 `evaluation/fixtures/sales_2026.csv` is a synthetic 72-row sales table for trying it out.
