@@ -3,6 +3,20 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.5.0] - 2026-11-18
+
+Pin chats, reuse prompts, print conversations.
+
+### Added
+- **Pinned chats**: 📌 keeps a chat at the top of its list (any chat mode).
+- **Saved prompts**: type **/** in the message box to pick one (filter, ↑↓, Enter); save, edit and delete them from the same list (migration 0007).
+- **Print or save as PDF**: ⤓ Export now offers a printout with only the conversation, the chat title and the date, readable in dark mode too.
+- New README screenshots (light, dark and phone) showing a spreadsheet answer with its chart.
+
+### Changed
+- An unpinned 📌 is greyed out, so pinned chats stand out.
+- Backups also count and verify saved prompts.
+
 ## [1.4.0] - 2026-11-18
 
 Projects, runnable code, charts, and spreadsheets right in the chat.
