@@ -3,6 +3,19 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.3.0] - 2026-11-17
+
+Just chat remembers you and can search the web; spreadsheet questions become chats you can come back to.
+
+### Added
+- **Memory**: "Remember that …" saves a fact used in every Just chat; answers show **🧠 Remembered: …**. **🧠 Memory** lists, adds and deletes facts, or forgets everything (up to 100).
+- **Web search in Just chat**: tick **🌐 Search the web for answers** (needs `--profile web`); answers cite `[Web N]` and say when the search failed.
+- **Spreadsheet chats**: questions on the Data tab are saved as chats with follow-ups that understand "that" and "it"; reopen, start new or delete them. Deleting a spreadsheet deletes its chats.
+
+### Fixed
+- The WSL watchdog read an empty exit code from `docker info` and restarted Docker Desktop every 10 minutes even when it was healthy.
+- "Remember how to …" and other questions were saved as memories (a stray control character in the pattern).
+
 ## [1.2.0] - 2026-11-17
 
 Better chatting: regenerate and edit, highlighted code, custom instructions, faster answers and a proper phone login.

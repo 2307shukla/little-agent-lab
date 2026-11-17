@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.2.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.3.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -101,7 +101,7 @@ Measured on this project's evaluation set (14 questions, Snapdragon X, 16 GB RAM
 
 The app opens on **💬 Chat**, laid out like a messaging app: bubbles, answers streaming in word by word, and the message box pinned to the bottom. Press **📎** in the message box to attach PDFs (they are read, and the chat switches to them when ready) or CSV/Excel files (added for spreadsheet analysis). Uploads, insights and recent documents are on the **📄 Documents** tab (each document's ⋮ menu opens, chats about, renames or deletes it), and spreadsheets on **▦ Data**. On a phone, past chats are behind **☰ Chats**.
 
-The chat opens on **Just chat**: ask the local model anything (explanations, writing, ideas, code) without uploading or choosing a document, like a regular chat assistant. It remembers the conversation (the last 12 messages), answers in Markdown, and accepts questions up to 4,000 characters, so you can paste code. It runs on the same model as the document chat (`OLLAMA_MODEL`) and, in this mode, can't see your documents or the internet: switch to **This document** or **All documents** for answers that cite your files. These chats are saved and listed separately. API: `POST /chat` and `POST /chat/stream` with `{"question": ..., "session_id": ...}`, and `GET /chat/sessions?q=`. Settings: `GENERAL_HISTORY_MESSAGES`, `GENERAL_HISTORY_CHARS`, `GENERAL_TEMPERATURE` (default 0.5).
+The chat opens on **Just chat**: ask the local model anything (explanations, writing, ideas, code) without uploading or choosing a document, like a regular chat assistant. It remembers the conversation (the last 12 messages), answers in Markdown, and accepts questions up to 4,000 characters, so you can paste code. It runs on the same model as the document chat (`OLLAMA_MODEL`) and, in this mode, can't see your documents (switch to **This document** or **All documents** for answers that cite your files) or the internet unless you tick **🌐 Search the web** (see [Web search](#web-search-fallback-optional)). These chats are saved and listed separately. API: `POST /chat` and `POST /chat/stream` with `{"question": ..., "session_id": ...}`, and `GET /chat/sessions?q=`. Settings: `GENERAL_HISTORY_MESSAGES`, `GENERAL_HISTORY_CHARS`, `GENERAL_TEMPERATURE` (default 0.5).
 
 ### Choosing the model and sending photos
 
@@ -113,6 +113,10 @@ The menu next to **Export** picks which installed Ollama model answers this chat
 - **👍 / 👎** under any answer is saved with the message (`PATCH /messages/{id}/feedback`).
 - **⚙ Instructions** (Just chat): tell the assistant about you and how to answer, e.g. "Reply in Hindi" or "I'm a Java developer, keep it short". They are added to every Just chat (`GET/PUT /settings/instructions`, up to 1,500 characters).
 - **Code** in answers is highlighted, labelled with its language and has a **Copy** button.
+
+### Memory
+
+Say **"Remember that I work as a Java developer"** (or "please remember: …", "keep in mind …") and the fact is saved; the answer shows **🧠 Remembered: …**. Saved facts are given to the model in every Just chat. Questions such as "remember when we…?" or "remember how to…" are not saved. **🧠 Memory** next to Instructions lists them, adds one, deletes one or forgets everything. Up to 100 are kept (the oldest goes first) and the newest 40 go into each chat. API: `GET/POST/DELETE /memories`, `DELETE /memories/{id}`.
 
 ### Speed
 
@@ -144,6 +148,8 @@ Upload a `.csv` or `.xlsx` file in the **Ask a spreadsheet** panel and ask quest
 
 If the code fails (for example a misspelt column), the error goes back to the model once so it can fix it.
 
+**Spreadsheet chats:** every question starts or continues a saved chat about that spreadsheet, shown as chips under the column list (**+ New chat** starts another, × deletes one). Follow-ups like "and what was that region's total?" work because the code model sees the chat's last 3 questions and results; every number is still computed again from the file. Deleting a spreadsheet deletes its chats. API: `POST /chat/data` with `{"dataset_id", "question", "session_id"}` and `GET /chat/data/sessions?dataset_id=`.
+
 **How the sandbox is isolated** (model-written code is treated as untrusted):
 - **Network:** it is only on an internal Docker network, so it cannot reach the internet, Postgres, Redis or Ollama.
 - **Container lockdown:** read-only filesystem, all Linux capabilities dropped, `no-new-privileges`, non-root user, 1 GB memory, 1 CPU and 128 processes. Spreadsheets are mounted read-only, and only plain file names can be requested.
@@ -168,7 +174,9 @@ When your documents don't contain the answer, the app can search the web through
 1. Start the service with `docker compose --profile web up -d` (stop it with `docker compose stop searxng`).
 2. Tick **🌐 Allow web search** under the question box. It only appears while the service runs, and it's off by default.
 
-Even then the web is used only when the documents clearly don't answer. The signal is the reranker's best score: below `WEB_FALLBACK_MAX_SCORE` (default −6.0). On the handbook, answerable questions scored between 4.8 and −4.7 (a reworded one), and unanswerable ones between −7.0 and −8.7. Web results are treated as untrusted text, are never cached, and if the search fails the app falls back to the documents. Set `SEARXNG_SECRET` in `.env` to any long random string.
+In **Just chat** the box reads **🌐 Search the web for answers**: when ticked, every question is searched and the results are given to the model with `[Web N]` citations; if the search fails, the answer says so and comes from the model alone. Short follow-ups ("and in 2025?") are searched together with the previous question.
+
+In document chats the web is used only when the documents clearly don't answer. The signal is the reranker's best score: below `WEB_FALLBACK_MAX_SCORE` (default −6.0). On the handbook, answerable questions scored between 4.8 and −4.7 (a reworded one), and unanswerable ones between −7.0 and −8.7. Web results are treated as untrusted text, are never cached, and if the search fails the app falls back to the documents. Set `SEARXNG_SECRET` in `.env` to any long random string.
 
 ## Use it from your phone (optional)
 
