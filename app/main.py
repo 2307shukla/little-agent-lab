@@ -213,6 +213,42 @@ def health():
             "voice": voice.status(probe=False)}
 
 
+BACKUP_DIR = os.getenv("BACKUP_DIR", "/backups")
+
+
+@app.get("/backups/status")
+def backups_status():
+    """Summary of tools/backup's log so a failed or missing backup is visible in the app."""
+    log_path = os.path.join(BACKUP_DIR, "log.jsonl")
+    entries = []
+    if os.path.isfile(log_path):
+        with open(log_path, encoding="utf-8") as handle:
+            for line in handle.readlines()[-200:]:
+                try:
+                    entries.append(json.loads(line))
+                except ValueError:
+                    continue
+    last = lambda action, status=None: next((e for e in reversed(entries) if e.get("action") == action
+                                             and (status is None or e.get("status") == status)), None)
+    snapshots_dir = os.path.join(BACKUP_DIR, "snapshots")
+    snapshots = sorted(n for n in os.listdir(snapshots_dir) if not n.startswith(".")) if os.path.isdir(snapshots_dir) else []
+    total = 0
+    for root, _, names in os.walk(BACKUP_DIR):
+        total += sum(os.path.getsize(os.path.join(root, n)) for n in names)
+    last_backup = last("backup")
+    return {
+        "configured": os.path.isdir(BACKUP_DIR) and bool(entries or snapshots),
+        "last_backup": last_backup,
+        "last_successful_backup": last("backup", "ok"),
+        "last_verify": last("verify"),
+        "failing": bool(last_backup and last_backup.get("status") != "ok"),
+        "snapshot_count": len(snapshots),
+        "latest_snapshot": snapshots[-1] if snapshots else None,
+        "repository_bytes": total,
+        "recent": entries[-10:][::-1],
+    }
+
+
 # --- Voice ------------------------------------------------------------------------
 
 class SpeakRequest(BaseModel):

@@ -89,3 +89,20 @@ def test_rename_and_delete_dataset(client, monkeypatch, tmp_path):
     assert not (tmp_path / "abc.csv").exists()
     assert client.get(f"/datasets/{dataset_id}").status_code == 404
     assert client.delete(f"/datasets/{dataset_id}").status_code == 404
+
+
+def test_backup_status_reads_the_log(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "BACKUP_DIR", str(tmp_path))
+    assert client.get("/backups/status").json()["configured"] is False
+    (tmp_path / "snapshots" / "20261117-020000").mkdir(parents=True)
+    lines = [
+        {"time": "2026-11-17T02:00:00", "action": "backup", "status": "ok", "id": "20261117-020000"},
+        {"time": "2026-11-17T02:01:00", "action": "verify", "status": "ok"},
+        {"time": "2026-11-18T02:00:00", "action": "backup", "status": "failed", "error": "pg_dump failed"},
+    ]
+    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\nnot json\n")
+    body = client.get("/backups/status").json()
+    assert body["configured"] is True and body["failing"] is True
+    assert body["last_successful_backup"]["id"] == "20261117-020000"
+    assert body["last_verify"]["status"] == "ok" and body["snapshot_count"] == 1
+    assert body["recent"][0]["status"] == "failed"

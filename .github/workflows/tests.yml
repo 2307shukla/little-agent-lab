@@ -63,3 +63,14 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit -p .
+
+  backup-tool:
+    name: Backup tool tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backup tool image
+        run: docker build -t little-agent-lab-backup tools/backup
+      - name: Run tests (crypto, incremental storage, pruning, tamper detection)
+        run: docker run --rm --entrypoint pytest little-agent-lab-backup -q /tool/test_backup.py
