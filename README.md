@@ -98,6 +98,16 @@ docker run --rm -v "${PWD}/sandbox:/t" -w /t --read-only --tmpfs /tmp --entrypoi
 
 `evaluation/fixtures/sales_2026.csv` is a synthetic 72-row sales table for trying it out.
 
+## Web search fallback (optional)
+
+When your documents don't contain the answer, the app can search the web through a local [SearXNG](https://github.com/searxng/searxng) container and answer from the results, with 🌐 badges linking to each source.
+
+**This is the one feature that sends data outside your machine:** your question goes to public search engines. So it's opt-in twice:
+1. Start the service with `docker compose --profile web up -d` (stop it with `docker compose stop searxng`).
+2. Tick **🌐 Allow web search** under the question box. It only appears while the service runs, and it's off by default.
+
+Even then the web is used only when the documents clearly don't answer. The signal is the reranker's best score: below `WEB_FALLBACK_MAX_SCORE` (default −6.0). On the handbook, answerable questions scored between 4.8 and −4.7 (a reworded one), and unanswerable ones between −7.0 and −8.7. Web results are treated as untrusted text, are never cached, and if the search fails the app falls back to the documents. Set `SEARXNG_SECRET` in `.env` to any long random string.
+
 ## Voice
 
 Voice is **optional** because the speech service holds about 1.6 GB of RAM. Start it with `.\start.ps1 -Voice` or `docker compose --profile voice up -d`, and stop it with `docker compose stop speech`. The 🎙 and 🔊 buttons appear within 30 seconds of voice becoming ready and disappear when it stops.

@@ -1,0 +1,25 @@
+# SearXNG for little-agent-lab's optional web search fallback.
+# Only the API talks to it (no published port). The secret key comes from SEARXNG_SECRET.
+use_default_settings: true
+
+general:
+  instance_name: "little-agent-lab"
+  enable_metrics: false
+
+server:
+  limiter: false        # private to the app, not a public instance
+  image_proxy: false
+  public_instance: false
+
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json              # the API reads JSON results
+
+engines:
+  # Not needed for answering questions; they also need extra configuration.
+  - name: openstreetmap
+    disabled: true
+  - name: torch
+    disabled: true

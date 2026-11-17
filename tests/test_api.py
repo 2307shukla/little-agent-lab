@@ -16,6 +16,8 @@ os.environ["RERANKER_ENABLED"] = "false"
 os.environ["RATE_LIMIT_PER_MINUTE"] = "0"  # safety tests enable it explicitly
 os.environ.pop("REDIS_URL", None)
 os.environ.pop("SPEECH_URL", None)
+os.environ.pop("WEB_SEARCH_URL", None)
+os.environ.pop("SANDBOX_URL", None)
 os.environ.pop("PHOENIX_COLLECTOR_ENDPOINT", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

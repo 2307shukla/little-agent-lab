@@ -17,7 +17,7 @@ type DocumentRow = {
   created_at: string;
   processed_at?: string | null;
 };
-type Source = { document_id: number; filename: string; page: number; excerpt: string; matched_by: string[] };
+type Source = { document_id: number | null; filename: string | null; page: number | null; excerpt: string; matched_by: string[]; kind?: string; url?: string; title?: string; web_index?: number };
 type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -27,6 +27,7 @@ type ChatMessage = {
   searchQuery?: string | null;
   tool?: string | null;
   cached?: boolean;
+  web?: boolean;
   pending?: boolean;
   error?: string;
 };
@@ -174,6 +175,17 @@ export default function Home() {
     }
   }
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [webAvailable, setWebAvailable] = useState(false);
+  const [allowWeb, setAllowWeb] = useState(false); // off by default: web search sends the question outside this machine
+
+  // Web search is optional (`docker compose --profile web up -d`); check like voice.
+  useEffect(() => {
+    const check = () => fetch(`${API}/web/status`).then((r) => r.json())
+      .then((s) => { setWebAvailable(Boolean(s.running)); if (!s.running) setAllowWeb(false); }).catch(() => setWebAvailable(false));
+    void check();
+    const timer = window.setInterval(check, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -489,8 +501,8 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(workspace
-          ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds }
-          : { question: text, session_id: sessionId }),
+          ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
+          : { question: text, session_id: sessionId, allow_web: allowWeb }),
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {
@@ -500,7 +512,7 @@ export default function Home() {
       await readEventStream(response, (event, data) => {
         if (event === "meta") {
           setSessionId(data.session_id);
-          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached }));
+          update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web }));
         } else if (event === "thought") {
           update((m) => ({ ...m, reasoning: (m.reasoning ?? "") + data.text }));
         } else if (event === "token") {
@@ -728,8 +740,8 @@ export default function Home() {
               <div className="bubble user" key={m.id}>{m.content}</div>
             ) : (
               <div className="bubble assistant" key={m.id}>
-                {(m.cached || m.tool || (m.searchQuery && m.pending)) && (
-                  <div className="trace">{m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
+                {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
+                  <div className="trace">{m.web ? "🌐 Not in your documents, so this answer comes from web search" : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
                 )}
                 {m.reasoning ? (
                   <details className="reasoning" open={m.pending && !m.content}>
@@ -747,8 +759,12 @@ export default function Home() {
                 )}
                 {!!m.sources?.length && (
                   <div className="source-badges">
-                    {m.sources.map((s, i) => (
-                      <a className="source-badge" key={`${s.page}-${i}`} href={`${API}/documents/${s.document_id}/file#page=${s.page}`} target="_blank" rel="noreferrer" title={`${s.excerpt}${s.excerpt.length >= 240 ? "…" : ""}\n\nMatched by: ${s.matched_by.join(" + ")}`}>
+                    {m.sources.map((s, i) => s.kind === "web" && s.url ? (
+                      <a className="source-badge web" key={`web-${i}`} href={s.url} target="_blank" rel="noreferrer noopener" title={`${s.excerpt}\n\n${s.url}`}>
+                        <span className="badge-page">🌐 {s.web_index}</span><span className="badge-file">{s.title}</span>
+                      </a>
+                    ) : (
+                      <a className="source-badge" key={`${s.document_id}-${s.page}-${i}`} href={`${API}/documents/${s.document_id}/file#page=${s.page}`} target="_blank" rel="noreferrer" title={`${s.excerpt}${s.excerpt.length >= 240 ? "…" : ""}\n\nMatched by: ${s.matched_by.join(" + ")}`}>
                         <span className="badge-page">p.{s.page}</span><span className="badge-file">{s.filename}</span>
                       </a>
                     ))}
@@ -772,6 +788,12 @@ export default function Home() {
                 : <button className="ask-button" type="submit" disabled={!question.trim()}>Send<span aria-hidden="true">↗</span></button>}
             </div>
           </form>
+          {webAvailable && (
+            <label className="web-toggle" title="If your documents don't answer, search the web. This sends the question to public search engines.">
+              <input type="checkbox" checked={allowWeb} onChange={(event) => setAllowWeb(event.target.checked)} disabled={asking} />
+              🌐 Allow web search when the documents don't have the answer <span>(sends the question to search engines)</span>
+            </label>
+          )}
           {recording && <p className="voice-hint"><span className="rec-dot" /> Listening… click ■ to stop and send.</p>}
           {transcribing && <p className="voice-hint">Transcribing your question locally…</p>}
           {voiceError && <p className="ask-error" role="alert">{voiceError}</p>}

@@ -22,7 +22,7 @@ import pytesseract
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
-from . import datasets, figures, insights, models, reranker, safety, tracing, voice
+from . import datasets, figures, insights, models, reranker, safety, tracing, voice, websearch
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, plan_question, stream_chat_tokens)
 from .database import Base, SessionLocal, engine
@@ -218,6 +218,11 @@ def health():
 class SpeakRequest(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     voice: str | None = Field(default=None, max_length=40)
+
+
+@app.get("/web/status")
+def web_status():
+    return websearch.status()
 
 
 @app.get("/voice/status")
@@ -630,6 +635,8 @@ def excerpts_block(scope: Scope, passages: list[Passage]) -> str:
 
 class AskRequest(QuestionRequest):
     session_id: str | None = Field(default=None, max_length=36)
+    # Opt-in per question: search the web when the documents do not answer.
+    allow_web: bool = False
 
 
 class WorkspaceAskRequest(AskRequest):
@@ -773,6 +780,7 @@ class PreparedAnswer:
     messages: list[dict]
     cached: dict | None = None               # semantic-cache hit: reuse this answer
     cache_embedding: list[float] | None = None  # set when the answer may be cached afterwards
+    web: bool = False                         # answered from web search results
 
 
 def guard_request(request: AskRequest, http_request: Request) -> None:
@@ -823,12 +831,34 @@ def prepare_answer(scope: Scope, request: AskRequest, db: Session, root=None) ->
         sources: list[dict] = []
     else:
         passages = select_context(scope, question, plan.search_query, db, parent=root)
+        web_results = []
+        if request.allow_web and websearch.enabled() and not websearch.documents_answer(passages):
+            web_results = search_web(plan.search_query, passages, root)
+        if web_results:
+            context = websearch.results_block(web_results)
+            sources = websearch.sources(web_results)
+            # Web answers depend on today's results, so they are never cached.
+            return PreparedAnswer(session, plan, sources, build_answer_messages(question, history, context), web=True)
         if not passages:
             raise HTTPException(status_code=409, detail="No indexed text found. Reprocess the documents before asking questions.")
         context = excerpts_block(scope, passages)
         sources = format_sources(scope, passages)
     return PreparedAnswer(session, plan, sources, build_answer_messages(question, history, context),
                           cache_embedding=embedding if plan.tool_result is None else None)
+
+
+def search_web(query: str, passages: list[Passage], root) -> list[dict]:
+    best = max((p.rerank_score for p in passages if p.rerank_score is not None), default=None)
+    span = tracing.start("web-search", "TOOL", root, input_value=query,
+                         **{"tool.name": "web_search", "web.best_document_score": best,
+                            "web.threshold": websearch.WEB_FALLBACK_MAX_SCORE})
+    try:
+        results = websearch.search(query)
+    except websearch.WebSearchError as exc:
+        tracing.finish(span, error=exc)
+        return []  # fall back to the documents; the answer will say if they lack it
+    tracing.finish(span, output="; ".join(f"{r['title']} - {r['url']}" for r in results))
+    return results
 
 
 def answer_tokens(prepared: PreparedAnswer, stats: dict):
@@ -929,6 +959,7 @@ def run_ask(scope: Scope, request: AskRequest, db: Session) -> dict:
         "tool": prepared.plan.tool_name,
         "sources": prepared.sources,
         "cached": bool(prepared.cached),
+        "web": prepared.web,
         # Kept for scripts written against the original response shape.
         "citations": [{"page": s["page"], "excerpt": s["excerpt"]} for s in prepared.sources],
     }
@@ -958,6 +989,7 @@ def stream_ask(scope: Scope, request: AskRequest, db: Session) -> StreamingRespo
                 "tool": prepared.plan.tool_name,
                 "sources": prepared.sources,
                 "cached": bool(prepared.cached),
+                "web": prepared.web,
                 "document_ids": scope.ids,
             })
             splitter = ReasoningSplitter()
