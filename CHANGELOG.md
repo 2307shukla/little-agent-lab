@@ -3,6 +3,19 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.6.0] - 2026-11-18
+
+A better message box for code, and richer answers.
+
+### Added
+- **Multi-line message box**: grows as you type; Enter sends, Shift+Enter is a new line (Enter is a new line on phones), so pasted code keeps its formatting.
+- **💬 Ask** on code blocks: puts the code in the message box under "Explain this code:".
+- **Richer answers**: safe links (http, https and mailto only, opened in a new tab), quotes, dividers and ~~strikethrough~~.
+- **↓ Latest**: scrolling up no longer gets pulled down by a streaming answer; one click goes back to the end.
+- **Message times**: each answer shows when it was written; hover a question for its date and time.
+- **?** opens the list of keyboard shortcuts.
+- Spreadsheet chats in Just chat get an automatic title too.
+
 ## [1.5.0] - 2026-11-18
 
 Pin chats, reuse prompts, print conversations.
