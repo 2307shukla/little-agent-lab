@@ -3,6 +3,24 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.8.0] - 2026-11-18
+
+Advanced analytics, smart suggestions, and powerful batch operations.
+
+### Added
+- **Analytics Dashboard** (`GET /analytics/overview`): Track usage statistics, document counts, chat activity, and identify most-asked documents.
+- **Smart Suggestions** (`GET /suggestions/follow-up`): AI-generated contextual follow-up questions based on current chat, using fast model for instant suggestions.
+- **Batch Tag Operations** (`POST /batch/tags`): Add or remove tags from multiple documents at once with full validation.
+- **Batch Collection Operations** (`POST /batch/collections`): Bulk add or remove documents from collections.
+- **Workspace Export** (`GET /export/workspace`): Export entire workspace metadata as JSON for backup and data preservation.
+- **10 new tests** covering all batch operations and analytics features.
+
+### Benefits
+- Significantly improve workflow efficiency with bulk operations
+- Gain insights into document usage patterns
+- Reduce tedious manual tagging with batch operations
+- Backup workspace structure for disaster recovery
+
 ## [1.7.0] - 2026-11-18
 
 Organize documents with collections and tags.
@@ -137,6 +155,7 @@ The first release: a private, local AI assistant for documents and spreadsheets.
 - A watchdog that repairs a frozen WSL/Docker after Windows standby; a worker heartbeat so long jobs show as "busy", not "down".
 - Tracing with Phoenix (OpenTelemetry), an evaluation set, and tests on GitHub Actions (API, sandbox, backup tool and frontend type check).
 
+[1.8.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.8.0
 [1.7.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.7.0
 [1.6.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.6.0
 [1.5.0]: https://github.com/2307shukla/little-agent-lab/releases/tag/v1.5.0
