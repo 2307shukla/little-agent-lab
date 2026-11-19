@@ -1,0 +1,57 @@
+version: "3.8"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: bull-postgres
+    environment:
+      POSTGRES_USER: bull
+      POSTGRES_PASSWORD: bull_secure_password
+      POSTGRES_DB: bull_agent
+    ports:
+      - "5432:5432"
+    volumes:
+      - bull_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bull"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bull-api
+    environment:
+      DATABASE_URL: postgresql://bull:bull_secure_password@postgres:5432/bull_agent
+      ENVIRONMENT: production
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bull-frontend
+    ports:
+      - "3001:3000"
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8001
+    depends_on:
+      - api
+    volumes:
+      - ./frontend:/app
+
+volumes:
+  bull_postgres_data:
+
+networks:
+  default:
+    name: bull-network

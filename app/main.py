@@ -2417,3 +2417,4 @@ def ask_workspace_stream(request: WorkspaceAskRequest, http_request: Request):
         db.close()
         raise
     return stream_ask(scope, request, db)
+
