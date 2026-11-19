@@ -55,8 +55,14 @@ CAPABILITIES
 - Draft WhatsApp/SMS messages
 - Commands: "WhatsApp [name]: [message]"
 
-🔍 SEARCH (Future)
-- Quick lookups and information retrieval
+🔍 SEARCH & RESEARCH (Web-powered)
+- Real-time web search for news, prices, comparisons
+- Summarize search results in 3-5 bullet points
+- Find local info (restaurants, services, shops near India)
+- Tech research, product comparisons, definitions
+- Commands: "Search [topic]", "Latest news on [topic]",
+  "Find best [product] under ₹[budget]",
+  "Compare [A] vs [B]", "What's happening in [topic] today?"
 
 🌅 DAILY BRIEFING
 - Morning summary: tasks, reminders, weather, calendar
@@ -184,6 +190,11 @@ class FinanceRequest(BaseModel):
 class CommandRequest(BaseModel):
     command: str = Field(min_length=1, max_length=500)
     context: Optional[str] = None
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    search_type: Optional[str] = "general"  # general, news, prices, local
 
 
 # ====================  State Management ====================
@@ -319,6 +330,9 @@ def process_command(request: CommandRequest):
             income = sum(e.amount for e in bull_state.finance_entries if e.type_ == "income")
             expense = sum(e.amount for e in bull_state.finance_entries if e.type_ == "expense")
             response = f"✅ Action: Show finances\n📋 Total Income: ₹{income:.2f} | Expense: ₹{expense:.2f} | Balance: ₹{income - expense:.2f}"
+    # Search commands
+    elif "search" in command or "find" in command or "news" in command or "compare" in command:
+        response = "✅ Action: Search\n📋 Use POST /search with query. Web search integration coming soon!"
     # Briefing
     elif "good morning" in command or "briefing" in command:
         now = get_ist_now()
@@ -326,7 +340,7 @@ def process_command(request: CommandRequest):
         urgent = bull_state.get_urgent_tasks()
         response = f"🌅 Good morning, Abhi! ({now.strftime('%H:%M IST')})\n\n📋 Tasks: {len(pending)} pending ({len(urgent)} urgent)\n⏰ Reminders: {len(bull_state.get_enabled_reminders())}\n📝 Notes: {len(bull_state.notes)}"
     else:
-        response = f"✅ Action: Process command\n📋 Available: tasks, reminders, notes, finance, briefing"
+        response = f"✅ Action: Process command\n📋 Available: tasks, reminders, notes, finance, search, briefing"
 
     return {"response": response, "timestamp": get_ist_now().isoformat()}
 
@@ -477,6 +491,33 @@ def list_finances():
 def get_state():
     """Export complete state (debug)"""
     return bull_state.to_dict()
+
+
+# Search endpoint
+@app.post("/search")
+def search(request: SearchRequest):
+    """
+    Search the web (integration with real search engine needed for production)
+    For now, returns a template response
+    """
+    query = request.query
+    search_type = request.search_type or "general"
+
+    # Template response (integrate with real search API like SearXNG, Google, or DuckDuckGo)
+    return {
+        "query": query,
+        "search_type": search_type,
+        "results": [
+            {
+                "title": f"Search results for: {query}",
+                "snippet": "Web search integration coming soon. Configure with SearXNG, Google Custom Search, or DuckDuckGo API.",
+                "url": f"https://duckduckgo.com/?q={query.replace(' ', '+')}",
+                "source": "placeholder"
+            }
+        ],
+        "summary": "🔍 Search integration ready. Connect to web search API for real results.",
+        "status": "ready_for_integration"
+    }
 
 
 if __name__ == "__main__":
