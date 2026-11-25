@@ -436,3 +436,14 @@
 .doc-chip.data-session .chip-x{padding:3px 4px;opacity:.6}.doc-chip.data-session .chip-x:hover{opacity:1}.modal .ask-button{min-height:34px;height:34px;padding:0 16px;border-radius:8px}
 @media(max-width:600px){.hide-narrow{display:none}.edit-question{left:auto;right:4px;top:-12px;transform:none}.md-codeblock pre{font-size:12px}}
 @media(max-width:600px){.ask-panel .chat-controls{flex-wrap:nowrap;gap:6px}.ask-panel .chat-controls .ghost-button{padding:0 11px;font-size:15px}.ask-panel .chat-controls .model-select{flex:1;min-width:0;max-width:none}}
+
+/* v1.9: Chat / Code switch, code-friendly composer, settings checkbox */
+.mode-toggle{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;height:32px}
+.mode-toggle button{border:0;background:var(--surface,#fff);color:var(--ink);font:13px 'Segoe UI',Arial,sans-serif;padding:0 10px;cursor:pointer}
+.mode-toggle button+button{border-left:1px solid var(--line)}
+.mode-toggle button.on{background:var(--deep);color:var(--green)}
+.mode-toggle button:disabled{cursor:default;opacity:.7}
+textarea.code-input{font-family:Consolas,'Cascadia Code',ui-monospace,monospace;font-size:13px}
+.modal-check{display:flex;gap:8px;align-items:center;font-size:13px;margin:0 0 10px}
+.modal-check span{color:var(--muted,#5d6b64);font-size:12px}
+@media(max-width:600px){.mode-toggle button{padding:0 9px;font-size:15px}}

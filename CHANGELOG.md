@@ -3,6 +3,27 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.9.0] - 2026-11-25
+
+Read links, Code mode, memory across chats, Google Sheets and a Telegram bot.
+
+### Added
+- **Read links (reader mode)**: paste a link in Just chat and the assistant reads the page (headings,
+  text, lists and tables, without scripts, menus and banners) and cites it as [Web N]. Links to this
+  computer, the home network or the Docker network are refused, also after redirects; 2 MB and 15 s
+  per page. `READ_LINKS=false` turns it off.
+- **Code mode**: a 💬 Chat / </> Code switch in Just chat. Code mode uses a coding model when one is
+  installed (`CODE_MODEL`, default `qwen2.5-coder:7b`) and a coding prompt; each chat remembers it.
+- **Memory across chats**: relevant question-and-answer pairs from earlier Just chats are added as
+  context (keyword search over your chat history; deleted chats are forgotten at once). A checkbox in
+  ⚙ Instructions turns it off.
+- **Google Sheets**: `/sheet add milk, 40, food` adds a row; `/sheet how much on food?` answers from the
+  rows; `/sheet Expenses: ...` uses another tab. Through a small Apps Script web app in your own sheet
+  (`integrations/google-sheets/Code.gs`).
+- **Telegram bot**: chat with the assistant from your phone (text, photos, voice notes, links, /code,
+  /web, /new). `docker compose --profile telegram up -d`; or a webhook on a server with a public address.
+- Database migration 0009 (`chat_sessions.code_mode`); `GET/PUT /chat/settings`, `GET /integrations/status`.
+
 ## [1.8.0] - 2026-11-18
 
 Advanced analytics, smart suggestions, and powerful batch operations.

@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, text
 from app import migrations, models  # noqa: F401
 from app.database import Base
 
-HEAD = "0008"
+HEAD = "0009"
 
 
 def fresh_engine(tmp_path, name):
@@ -43,6 +43,7 @@ def test_existing_database_is_adopted_without_losing_data(tmp_path):
         connection.execute(text("DROP TABLE projects"))
         connection.execute(text("DROP TABLE prompts"))
         connection.execute(text("ALTER TABLE chat_sessions DROP COLUMN pinned"))
+        connection.execute(text("ALTER TABLE chat_sessions DROP COLUMN code_mode"))
         connection.execute(text("DROP INDEX ix_chat_sessions_project_id"))
         connection.execute(text("ALTER TABLE chat_sessions DROP COLUMN project_id"))
         connection.execute(text("DROP INDEX ix_datasets_sha256"))

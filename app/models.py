@@ -85,6 +85,8 @@ class ChatSession(Base):
     project_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     # Pinned chats are listed first.
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Just chat: Code mode (coding model and prompt) instead of normal chat.
+    code_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     title: Mapped[str] = mapped_column(String(200), default="New chat")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

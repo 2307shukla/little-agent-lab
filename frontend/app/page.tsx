@@ -33,6 +33,8 @@ type ChatMessage = {
   cached?: boolean;
   web?: boolean;
   webError?: string | null;
+  linkErrors?: string[] | null;   // pasted links (or the Google Sheet) that could not be read
+  recalled?: number;              // exchanges recalled from earlier chats
   memorySaved?: string | null;
   analysis?: { code?: string; result?: AnalysisResult; attempts?: number; filename?: string } | null;
   at?: string;         // when it was sent (shown on hover and next to the answer's speed)
@@ -47,7 +49,7 @@ type ChatMessage = {
 };
 type SendAction = { regenerate?: boolean; editId?: number };
 type ChatModel = { name: string; vision: boolean; default: boolean; size_gb: number; parameters?: string | null };
-type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null; project_id?: number | null; pinned?: boolean };
+type SessionRow = { session_id: string; title: string; updated_at: string; message_count?: number; document_ids?: number[] | null; model?: string | null; project_id?: number | null; pinned?: boolean; code_mode?: boolean };
 type SavedPrompt = { id: number; title: string; text: string };
 type PromptForm = { id?: number; title: string; text: string };
 type ChatScope = "general" | "document" | "workspace";
@@ -510,6 +512,13 @@ export default function Home() {
   }
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [webAvailable, setWebAvailable] = useState(false);
+  const [codeMode, setCodeMode] = useState(false);            // Just chat: Code mode (coding model + prompt)
+  const [codeModel, setCodeModel] = useState<string | null>(null);
+  const [pastChats, setPastChats] = useState(true);
+  useEffect(() => {
+    fetch(`${API}/chat/settings`).then((r) => r.json()).then((s) => { setCodeModel(s.code_model ?? null); setPastChats(Boolean(s.past_chats)); })
+      .catch(() => undefined);
+  }, []);
   const [allowWeb, setAllowWeb] = useState(false); // off by default: web search sends the question outside this machine
 
   // Web search is optional (`docker compose --profile web up -d`); check like voice.
@@ -998,6 +1007,14 @@ export default function Home() {
     if (body) { setInstructions(body.instructions ?? ""); setInstructionsSaved(body.instructions ?? ""); }
   }
 
+  async function savePastChats(on: boolean) {
+    setPastChats(on);
+    const response = await fetch(`${API}/chat/settings`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ past_chats: on }),
+    }).catch(() => null);
+    if (!response?.ok) setPastChats(!on);
+  }
+
   async function saveInstructions() {
     setInstructionsState("saving");
     const response = await fetch(`${API}/settings/instructions`, {
@@ -1245,7 +1262,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(generalChat
           ? { question: text, session_id: sessionId, model: chatModel || undefined, images: sendingPhotos.length ? sendingPhotos : undefined,
-              regenerate: action.regenerate || undefined, edit_message_id: action.editId, web: allowWeb || undefined,
+              regenerate: action.regenerate || undefined, edit_message_id: action.editId, web: allowWeb || undefined, code: codeMode,
               dataset_id: sheet?.dataset_id, project_id: sessionId ? undefined : activeProject ?? undefined }
           : workspace
           ? { question: text, session_id: sessionId, document_ids: sessionId ? undefined : workspaceIds, allow_web: allowWeb }
@@ -1261,7 +1278,8 @@ export default function Home() {
         if (event === "meta") {
           setSessionId(data.session_id);
           update((m) => ({ ...m, sources: data.sources, searchQuery: data.search_query, tool: data.tool, cached: data.cached, web: data.web,
-            model: data.model, switchedToVision: data.switched_to_vision, memorySaved: data.memory_saved, webError: data.web_error, analysis: data.analysis ?? null }));          if (data.user_message_id) {
+            model: data.model, switchedToVision: data.switched_to_vision, memorySaved: data.memory_saved, webError: data.web_error, analysis: data.analysis ?? null,
+            linkErrors: data.link_errors ?? null, recalled: data.recalled ?? 0 }));          if (data.user_message_id) {
             setMessages((all) => all.map((m) => (m.id === userId ? { ...m, serverId: data.user_message_id } : m)));
           }
         } else if (event === "thought") {
@@ -1401,7 +1419,7 @@ export default function Home() {
   function selectSession(id: string) {
     setChatListOpen(false);
     const row = sessions.find((r) => r.session_id === id);
-    if (chatScope === "general" && row) setChatModel(row.model ?? "");
+    if (chatScope === "general" && row) { setChatModel(row.model ?? ""); setCodeMode(Boolean(row.code_mode)); }
     if (!id) { newChat(); return; }
     if (chatScope === "workspace") setWorkspaceIds(sessions.find((row) => row.session_id === id)?.document_ids ?? null);
     void loadSession(id);
@@ -1550,6 +1568,12 @@ export default function Home() {
               )}
               {chatScope === "general" && (
                 <>
+                  <div className="mode-toggle" role="group" aria-label="Chat or Code mode">
+                    <button type="button" className={codeMode ? "" : "on"} aria-pressed={!codeMode} onClick={() => setCodeMode(false)} disabled={asking}
+                      title="Normal chat with the general model">💬 <span className="hide-narrow">Chat</span></button>
+                    <button type="button" className={codeMode ? "on" : ""} aria-pressed={codeMode} onClick={() => setCodeMode(true)} disabled={asking}
+                      title={codeModel ? `Code mode: answers from ${codeModel} with a coding prompt` : "Code mode: coding prompt (install a coding model, e.g. ollama pull qwen2.5-coder:7b, for better code)"}>{"</>"} <span className="hide-narrow">Code</span></button>
+                  </div>
                   <button className="ghost-button" type="button" onClick={() => void openInstructions()} title="Custom instructions: about you and how to answer">⚙ <span className="hide-narrow">Instructions</span></button>
                   <button className="ghost-button" type="button" onClick={() => void openMemories()} title="Facts the assistant remembers in every Just chat">🧠 <span className="hide-narrow">Memory</span></button>
                 </>
@@ -1693,6 +1717,8 @@ export default function Home() {
                 )}
                 {m.analysis && <div className="trace">▦ Computed from {m.analysis.filename ?? "the spreadsheet"} with pandas in the sandbox</div>}
                 {m.webError && <div className="memory-note warn">🌐 Web search didn’t work ({m.webError}), so this answer is from the model alone.</div>}
+                {m.linkErrors?.map((e) => <div key={e} className="memory-note warn">🔗 Couldn’t read {e}</div>)}
+                {Boolean(m.recalled) && <div className="memory-note">🧠 Used {m.recalled === 1 ? "an earlier chat" : `${m.recalled} earlier chats`} for context</div>}
                 {(m.web || m.cached || m.tool || (m.searchQuery && m.pending)) && (
                   <div className="trace">{m.web ? (chatScope === "general" ? "🌐 Answer uses web search results" : "🌐 Not in your documents, so this answer comes from web search") : m.cached ? "⚡ Instant answer from cache (same question asked before)" : m.tool ? `Used tool: ${m.tool}` : `Searching: “${m.searchQuery}”`}</div>
                 )}
@@ -1811,7 +1837,7 @@ export default function Home() {
               <input ref={cameraRef} className="file-input" type="file" accept="image/*" capture="environment" onChange={(event) => void takePhoto(event)} aria-label="Take a photo" />
               <button type="button" className="attach-button" onClick={() => attachRef.current?.click()} disabled={asking} title="Attach photos, a PDF, CSV or Excel file" aria-label="Attach a file">📎</button>
               <button type="button" className="attach-button camera-button" onClick={() => cameraRef.current?.click()} disabled={asking} title="Take a photo" aria-label="Take a photo">📷</button>
-              <textarea id="document-question" ref={composerRef} rows={1} aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question}
+              <textarea id="document-question" ref={composerRef} rows={1} className={chatScope === "general" && codeMode ? "code-input" : undefined} aria-label={messages.length ? "Ask a follow-up" : "Type a message"} value={question}
                 onChange={(event) => { setQuestion(event.target.value); setPromptPick(0); }}
                 aria-autocomplete="list" aria-expanded={slashQuery !== null} aria-controls="prompt-menu"
                 onKeyDown={(event) => {
@@ -1836,7 +1862,7 @@ export default function Home() {
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
                   }
-                }} placeholder={chatScope === "general" ? (chatSheet ? `Ask about ${chatSheet.filename}…` : "Message the assistant…") : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
+                }} placeholder={chatScope === "general" ? (chatSheet ? `Ask about ${chatSheet.filename}…` : codeMode ? "Describe the code you need, or paste code or an error…" : "Message the assistant, or paste a link…") : chatScope === "workspace" ? "Ask about your documents…" : `Ask about ${result?.filename ?? "this document"}…`} maxLength={chatScope === "general" ? 4000 : 1000} autoComplete="off" />
               {voiceEnabled && (
                 <button className={`mic-button ${recording ? "recording" : ""}`} type="button" onClick={() => void toggleRecording()} disabled={asking || transcribing} aria-label={recording ? "Stop recording" : "Ask by voice"} title={recording ? "Click to stop and send" : "Ask by voice"}>
                   {transcribing ? <span className="spinner small" /> : recording ? "■" : "🎙"}
@@ -1864,6 +1890,10 @@ export default function Home() {
               <div className="modal" role="dialog" aria-modal="true" aria-labelledby="instructions-title">
                 <h3 id="instructions-title">Custom instructions</h3>
                 <p className="modal-hint">Tell the assistant about you and how to answer. Used in every Just chat.</p>
+                <label className="modal-check">
+                  <input type="checkbox" checked={pastChats} onChange={(event) => void savePastChats(event.target.checked)} />
+                  Use relevant earlier chats as memory <span>(searches your past Just chats on this computer)</span>
+                </label>
                 <textarea value={instructions} onChange={(event) => { setInstructions(event.target.value); setInstructionsState("idle"); }} maxLength={1500} rows={7} autoFocus
                   placeholder={"e.g.\n- I'm a Java developer learning Python.\n- Reply in simple English (or Hindi).\n- Keep answers short; use examples."} />
                 <div className="modal-row">

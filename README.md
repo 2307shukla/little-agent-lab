@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.8.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.9.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -189,6 +189,34 @@ docker run --rm -v "${PWD}/sandbox:/t" -w /t --read-only --tmpfs /tmp --entrypoi
 ```
 
 `evaluation/fixtures/sales_2026.csv` is a synthetic 72-row sales table for trying it out.
+
+## Phone bot, Google Sheets, links and Code mode (optional)
+
+**Read links.** Paste a link into Just chat ("summarise https://…", "what does this table say?") and
+the assistant reads that page and cites it. It opens only public web pages, never addresses on this PC
+or your network. Turn it off with `READ_LINKS=false` in `.env`.
+
+**Code mode.** Click **</> Code** next to the model picker. Answers come from a coding model with a
+coding prompt; Python answers have ▶ Run. For better code, install one: `ollama pull qwen2.5-coder:7b`
+(about 4.7 GB). Without it, Code mode uses your chat model.
+
+**Memory across chats.** The assistant recalls relevant answers from your earlier Just chats. Turn it
+off in ⚙ Instructions.
+
+**Google Sheets.**
+1. Open your sheet → **Extensions → Apps Script**, paste `integrations/google-sheets/Code.gs`, save.
+2. **Project Settings → Script properties**: add `LAB_KEY` = a random string of 16+ characters.
+3. **Deploy → New deployment → Web app**, Execute as **Me**, access **Anyone**; copy the `/exec` URL.
+4. In `.env`: `SHEETS_WEBAPP_URL=<that URL>` and `SHEETS_KEY=<the same LAB_KEY>`, then
+   `docker compose up -d api`.
+5. In Just chat: `/sheet add tea, 10, food` or `/sheet how much did I spend on food?`
+
+**Telegram bot.**
+1. In Telegram, message **@BotFather** → `/newbot`, copy the token into `.env` as `TELEGRAM_BOT_TOKEN`.
+2. `docker compose --profile telegram up -d telegram`, then send your bot any message: it replies with
+   your chat id. Put it in `.env` as `TELEGRAM_ALLOWED_CHAT_IDS` and run the same command again.
+3. Send text, photos, links or voice notes (voice notes need `.\start.ps1 -Voice`). `/code`, `/web`,
+   `/new` and `/help` work too. The bot runs while this PC is on.
 
 ## Web search fallback (optional)
 

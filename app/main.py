@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import io
 import json
 import re
@@ -24,7 +25,8 @@ import pytesseract
 from sqlalchemy import or_, text, func
 from sqlalchemy.orm import Session
 
-from . import auth, datasets, figures, general, insights, migrations, models, reranker, safety, status, tracing, voice, websearch
+from . import (auth, datasets, figures, general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
+               telegram, tracing, voice, webpage, websearch)
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, ollama_chat, plan_question, speed_info, stream_chat_tokens, warm_up)
 from .database import Base, SessionLocal, engine
@@ -1130,7 +1132,7 @@ def session_rows(sessions: list[models.ChatSession], db: Session) -> list[dict]:
                       .group_by(models.ChatMessage.session_id).all())
     return [{"session_id": s.id, "title": s.title, "updated_at": s.updated_at,
              "message_count": counts.get(s.id, 0), "model": s.model, "mode": s.mode, "project_id": s.project_id,
-             "pinned": bool(s.pinned),
+             "pinned": bool(s.pinned), "code_mode": bool(s.code_mode),
              "dataset_id": json.loads(s.document_ids).get("dataset_id") if s.mode == "data" and s.document_ids else None,
              "document_ids": json.loads(s.document_ids) if s.document_ids and s.mode != "data" else None} for s in sessions]
 
@@ -1401,6 +1403,9 @@ class PreparedAnswer:
     memory_saved: str | None = None           # Just chat: a "remember ..." fact that was saved
     web_error: str | None = None              # Just chat: web search was asked for but failed
     switched_to_vision: bool = False          # Just chat: photo sent to the vision model instead
+    code_mode: bool = False                   # Just chat: Code mode (coding model and prompt)
+    link_errors: list[str] | None = None      # Just chat: pasted links that could not be read
+    recalled: int = 0                         # Just chat: exchanges recalled from earlier chats
 
 
 def guard_request(request: AskRequest, http_request: Request) -> None:
@@ -1684,6 +1689,8 @@ class GeneralChatRequest(BaseModel):
     dataset_id: int | None = None
     # A new chat starts in this project (ignored for an existing chat).
     project_id: int | None = None
+    # Code mode on/off for this chat (remembered); omit to keep the chat's setting.
+    code: bool | None = None
 
 
 def get_setting(db: Session, key: str, default: str = "") -> str:
@@ -1746,8 +1753,15 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
     photo_rows = [i for i, row in enumerate(rows) if row.images_json]
     own_photos = json.loads(reuse.images_json) if reuse and reuse.images_json else (
         json.loads(carried_images) if carried_images else [])
+    code_mode = request.code if request.code is not None else bool(session and session.code_mode)
+    preferred = session.model if session else None
+    if code_mode and not request.model:
+        try:
+            preferred = general.coding_model(general.list_models()) or preferred
+        except requests.RequestException:
+            pass
     try:
-        model, switched = general.choose_model(request.model, session.model if session else None,
+        model, switched = general.choose_model(request.model, preferred,
                                                bool(request.images or own_photos or photo_rows))
         stored = [general.store_image(image, storage_path) for image in request.images]
     except general.ChatInputError as exc:
@@ -1766,6 +1780,7 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
         db.add(session)
     if request.model:
         session.model = request.model
+    session.code_mode = code_mode
     db.commit()
 
     history = [(row.role, row.content) for row in rows]
@@ -1797,17 +1812,36 @@ def prepare_general(request: GeneralChatRequest, http_request: Request, db: Sess
             web_results = websearch.search(query[:300])
         except websearch.WebSearchError as exc:
             web_error = str(exc)
+    # A /sheet question: the sheet's rows go into the prompt.
+    sheet_context, model_question, sheet_error = "", question, None
+    sheet_request = sheets.parse(question)
+    if sheet_request and sheet_request["add"] is None:
+        try:
+            sheet_context = sheets.rows_block(sheets.read(sheet_request["tab"]))
+            model_question = sheet_request["question"]
+        except sheets.SheetError as exc:
+            sheet_error = f"Google Sheets: {exc}"
+    # Links in the message: read the pages (reader mode).
+    pages, link_errors = webpage.read_pages(question)
+    if sheet_error:
+        link_errors.append(sheet_error)
+    past = pastchats.recall(db, question, session.id)
     memories = [m.text for m in db.query(models.Memory).order_by(models.Memory.id).all()]
     project = db.get(models.Project, session.project_id) if session.project_id else None
-    messages = general.build_messages(question, history, model, images=images_b64, history_images=history_images,
+    messages = general.build_messages(model_question, history, model, images=images_b64, history_images=history_images,
                                       instructions=get_setting(db, general.INSTRUCTIONS_KEY), memories=memories,
                                       web_results=web_results,
-                                      project=(project.name, project.instructions) if project else None)
-    prepared = PreparedAnswer(session, Plan(search_query=question), websearch.sources(web_results) if web_results else [],
-                              messages, web=bool(web_results), model=model, switched_to_vision=switched)
+                                      project=(project.name, project.instructions) if project else None,
+                                      code=code_mode, past=past, pages=pages, extra_context=sheet_context)
+    sources = (websearch.sources(web_results) if web_results else []) + webpage.sources(pages, len(web_results) + 1)
+    prepared = PreparedAnswer(session, Plan(search_query=question), sources,
+                              messages, web=bool(web_results or pages), model=model, switched_to_vision=switched)
     prepared.user_message_id = user_message.id
     prepared.memory_saved = memory_saved
     prepared.web_error = web_error
+    prepared.code_mode = code_mode
+    prepared.link_errors = link_errors or None
+    prepared.recalled = len(past)
     return prepared
 
 
@@ -2070,6 +2104,35 @@ def spreadsheet_answer(request: GeneralChatRequest, http_request: Request, db: S
             "answer": result["answer"], "analysis": analysis}
 
 
+def sheet_add(request: GeneralChatRequest, db: Session) -> dict | None:
+    """'/sheet add a, b, c': add the row to Google Sheets and reply at once (no model). None otherwise."""
+    command = sheets.parse(request.question)
+    if not command or command["add"] is None or request.regenerate or request.edit_message_id or request.images:
+        return None
+    session = None
+    if request.session_id:
+        session = db.get(models.ChatSession, request.session_id)
+        if session is None or session.mode != "general":
+            raise HTTPException(status_code=404, detail="Chat not found")
+    try:
+        result = sheets.append(command["add"], command["tab"])
+        answer = (f"✅ Added to Google Sheets ({result.get('tab', 'sheet')}, row {result.get('row', '?')}): "
+                  + ", ".join(command["add"]))
+    except sheets.SheetError as exc:
+        answer = f"⚠️ {exc}"
+    if session is None:
+        session = models.ChatSession(document_id=None, mode="general", title=request.question.strip()[:80],
+                                     project_id=project_for_new_chat(request, db), code_mode=bool(request.code))
+        db.add(session)
+        db.commit()
+    user_message = save_message(db, session, "user", request.question.strip())
+    reply = save_message(db, session, "assistant", answer)
+    return {"session_id": session.id, "question": request.question.strip(), "answer": answer,
+            "user_message_id": user_message.id, "message_id": reply.id, "speed": None, "sources": [], "web": False,
+            "memory_saved": None, "web_error": None, "code_mode": bool(session.code_mode), "link_errors": None,
+            "recalled": 0, "model": None, "switched_to_vision": False}
+
+
 @app.post("/chat")
 def general_chat(request: GeneralChatRequest, http_request: Request, db: Session = Depends(get_db)):
     """Ask the local model anything, without documents. Follow-ups use session_id."""
@@ -2077,6 +2140,9 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
         data = spreadsheet_answer(request, http_request, db)
         return {**data, "question": request.question.strip(), "sources": [], "web": False, "memory_saved": None,
                 "web_error": None, "speed": None, "model": None, "switched_to_vision": False}
+    added = sheet_add(request, db)
+    if added is not None:
+        return added
     root = tracing.start("chat", "CHAIN", input_value=request.question.strip(), **{"chat.mode": "general"})
     prepared, stats = None, {}
     try:
@@ -2097,7 +2163,8 @@ def general_chat(request: GeneralChatRequest, http_request: Request, db: Session
     return {"session_id": prepared.session.id, "question": prepared.plan.search_query, "answer": answer,
             "user_message_id": prepared.user_message_id, "speed": speed_info(stats),
             "sources": prepared.sources, "web": prepared.web, "memory_saved": prepared.memory_saved,
-            "web_error": prepared.web_error,
+            "web_error": prepared.web_error, "code_mode": prepared.code_mode, "link_errors": prepared.link_errors,
+            "recalled": prepared.recalled,
             "model": prepared.model, "switched_to_vision": prepared.switched_to_vision}
 
 
@@ -2115,6 +2182,16 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
             yield sse("token", {"text": data["answer"]})
             yield sse("done", {"message_id": data["message_id"], "session_id": data["session_id"], "speed": None})
         return StreamingResponse(data_events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    with SessionLocal() as sheet_db:
+        added = sheet_add(request, sheet_db)
+    if added is not None:
+        def sheet_events():
+            yield sse("meta", {"session_id": added["session_id"], "mode": "general", "user_message_id": added["user_message_id"],
+                               "sources": [], "web": False, "code_mode": added["code_mode"]})
+            yield sse("token", {"text": added["answer"]})
+            yield sse("done", {"message_id": added["message_id"], "session_id": added["session_id"], "speed": None})
+        return StreamingResponse(sheet_events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     db = SessionLocal()
     try:
@@ -2134,7 +2211,8 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
                                "model": prepared.model, "switched_to_vision": prepared.switched_to_vision,
                                "user_message_id": prepared.user_message_id, "web": prepared.web,
                                "sources": prepared.sources, "memory_saved": prepared.memory_saved,
-                               "web_error": prepared.web_error})
+                               "web_error": prepared.web_error, "code_mode": prepared.code_mode,
+                               "link_errors": prepared.link_errors, "recalled": prepared.recalled})
             for token in general_tokens(prepared, stats):
                 parts.append(token)
                 yield sse("token", {"text": token})
@@ -2167,6 +2245,65 @@ def general_chat_stream(request: GeneralChatRequest, http_request: Request):
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ============ Chat settings and integrations (Telegram, Google Sheets) ============
+
+class ChatSettingsRequest(BaseModel):
+    past_chats: bool
+
+
+@app.get("/chat/settings")
+def chat_settings(db: Session = Depends(get_db)):
+    try:
+        code_model = general.coding_model(general.list_models())
+    except requests.RequestException:
+        code_model = None
+    return {"past_chats": pastchats.enabled(db), "read_links": webpage.READ_LINKS,
+            "code_model": code_model, "code_model_wanted": general.CODE_MODEL}
+
+
+@app.put("/chat/settings")
+def update_chat_settings(request: ChatSettingsRequest, db: Session = Depends(get_db)):
+    row = db.get(models.AppSetting, pastchats.SETTING_KEY)
+    value = "on" if request.past_chats else "off"
+    if row:
+        row.value = value
+    else:
+        db.add(models.AppSetting(key=pastchats.SETTING_KEY, value=value))
+    db.commit()
+    return chat_settings(db)
+
+
+@app.get("/integrations/status")
+def integrations_status():
+    return {"telegram": telegram.status(), "sheets": sheets.status(), "read_links": webpage.READ_LINKS}
+
+
+@app.post("/integrations/telegram/webhook")
+async def telegram_webhook(http_request: Request):
+    """Telegram calls this on a server with a public https address (see app/telegram.py)."""
+    secret = http_request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not (telegram.enabled() and telegram.WEBHOOK_SECRET) or not hmac.compare_digest(secret, telegram.WEBHOOK_SECRET):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    try:
+        update = await http_request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Bad update") from exc
+    # Answer Telegram at once; the reply is sent when the model has finished.
+    threading.Thread(target=telegram.handle_update, args=(update,), daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/integrations/telegram/register")
+def telegram_register(http_request: Request):
+    """Point the Telegram bot at this server's webhook. Only from the server itself."""
+    if not http_request.client or http_request.client.host not in ("127.0.0.1", "::1", "testclient"):
+        raise HTTPException(status_code=403, detail="Run this on the server itself")
+    try:
+        return telegram.register_webhook()
+    except (ValueError, RuntimeError, requests.RequestException) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 # ============ NEW FEATURES: Analytics, Suggestions, Batch Operations ============

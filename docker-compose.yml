@@ -54,6 +54,16 @@ services:
       SANDBOX_URL: http://sandbox:8100
       WEB_SEARCH_URL: http://searxng:8080
       DATASET_DIR: /app/data/datasets
+      # v1.9 add-ons (all optional; empty = off). See README "Phone bot, Google Sheets, links and Code mode".
+      READ_LINKS: ${READ_LINKS:-true}
+      CODE_MODEL: ${CODE_MODEL:-qwen2.5-coder:7b}
+      SHEETS_WEBAPP_URL: ${SHEETS_WEBAPP_URL:-}
+      SHEETS_KEY: ${SHEETS_KEY:-}
+      SHEETS_TAB: ${SHEETS_TAB:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_ALLOWED_CHAT_IDS: ${TELEGRAM_ALLOWED_CHAT_IDS:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
     ports:
       - "127.0.0.1:8000:8000"
     networks: [default, sandbox_net]
@@ -149,6 +159,22 @@ services:
       - ./config/searxng/settings.yml:/etc/searxng/settings.yml:ro
     cap_drop: [ALL]
     cap_add: [CHOWN, SETGID, SETUID]
+
+  telegram:
+    # Optional Telegram bot: `docker compose --profile telegram up -d`. It asks Telegram for new
+    # messages (no public address needed) and answers through the API, so it works while this PC is on.
+    build: .
+    command: ["python", "-m", "app.telegram"]
+    profiles: ["telegram"]
+    restart: unless-stopped
+    depends_on: [api]
+    environment:
+      LAB_API_URL: http://api:8000
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_ALLOWED_CHAT_IDS: ${TELEGRAM_ALLOWED_CHAT_IDS:-}
+      TELEGRAM_STATE_FILE: /app/data/telegram/state.json
+    volumes:
+      - ./data/telegram:/app/data/telegram
 
   backup:
     # Encrypted, incremental backups with automated restore tests. Run through scripts/backup.ps1.
