@@ -12,7 +12,7 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.9.0).
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.10.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
@@ -190,6 +190,30 @@ docker run --rm -v "${PWD}/sandbox:/t" -w /t --read-only --tmpfs /tmp --entrypoi
 
 `evaluation/fixtures/sales_2026.csv` is a synthetic 72-row sales table for trying it out.
 
+## Speed
+
+On this kind of laptop (CPU only), answer speed depends mostly on the model size:
+
+| Setting (`.env`) | Default | Effect |
+|---|---|---|
+| `OLLAMA_MODEL` | `llama3.2:3b` | 3B answers 2-3x faster than `llama3.1:8b`; 8B gives better answers |
+| `OLLAMA_NUM_CTX` | `4096` | smaller context = less memory, faster prompt reading |
+| `SHOW_REASONING` | `false` | `true` shows the document answer's thinking step (slower) |
+| `OLLAMA_KEEP_ALIVE` | `30m` | keeps the model loaded, so answers don't wait 20-70 s to load it |
+| 🌐 web search | off | each search adds a few seconds; turn it on only when you need it |
+
+`start.ps1` also starts Ollama with flash attention and an 8-bit context cache. Run `docker compose up -d api worker` after changing `.env`.
+
+**Much faster, still free: Groq.** Groq's free plan (no card) runs Llama models in the cloud at
+hundreds of words per second. Your Just chat messages then go to Groq, so it is off by default.
+1. Sign up at <https://console.groq.com> and create an API key.
+2. In `.env`: `LLM_PROVIDER=openai` and `LLM_API_KEY=<your key>` (the Groq URL and models are the defaults).
+3. `docker compose up -d api`. To go back to fully local: `LLM_PROVIDER=ollama`.
+
+**Other local backends.** Any OpenAI-compatible server works the same way, e.g. LM Studio or a
+llama.cpp server on this PC: `LLM_PROVIDER=openai`, `LLM_BASE_URL=http://host.docker.internal:1234/v1`,
+`CLOUD_MODEL=<the model name it shows>`.
+
 ## Phone bot, Google Sheets, links and Code mode (optional)
 
 **Read links.** Paste a link into Just chat ("summarise https://…", "what does this table say?") and
@@ -197,8 +221,8 @@ the assistant reads that page and cites it. It opens only public web pages, neve
 or your network. Turn it off with `READ_LINKS=false` in `.env`.
 
 **Code mode.** Click **</> Code** next to the model picker. Answers come from a coding model with a
-coding prompt; Python answers have ▶ Run. For better code, install one: `ollama pull qwen2.5-coder:7b`
-(about 4.7 GB). Without it, Code mode uses your chat model.
+coding prompt; Python answers have ▶ Run. For better code, install one: `ollama pull qwen2.5-coder:3b`
+(about 1.9 GB). Without it, Code mode uses your chat model.
 
 **Memory across chats.** The assistant recalls relevant answers from your earlier Just chats. Turn it
 off in ⚙ Instructions.

@@ -57,7 +57,7 @@ def memory_from(question: str) -> str | None:
 
 
 # Code mode: a coding model (if installed) and a coding system prompt.
-CODE_MODEL = os.getenv("CODE_MODEL", "qwen2.5-coder:7b")
+CODE_MODEL = os.getenv("CODE_MODEL", "qwen2.5-coder:3b")
 CODE_MODEL_HINTS = ("coder", "code", "deepseek", "starcoder", "codellama", "devstral")
 CODE_TEMPERATURE = float(os.getenv("CODE_TEMPERATURE", "0.2"))
 CODE_PROMPT = (
@@ -197,6 +197,9 @@ def _capabilities(name: str) -> list[str] | None:
 def list_models(force: bool = False) -> list[dict]:
     """Installed chat models (embedding models left out), cached for a minute.
     Raises requests.RequestException if Ollama is not reachable."""
+    from . import cloud
+    if cloud.enabled():
+        return cloud.models()
     with _models_lock:
         if not force and _models_cache["models"] and time.time() - _models_cache["at"] < MODELS_TTL_SECONDS:
             return _models_cache["models"]
@@ -232,7 +235,11 @@ def model_info(name: str) -> dict | None:
 
 def choose_model(requested: str | None, current: str | None, has_images: bool) -> tuple[str, bool]:
     """The model for this turn and whether it was switched to the vision model for photos."""
+    from . import cloud
     model = requested or current or OLLAMA_MODEL
+    if cloud.enabled():
+        chosen = cloud.cloud_model(model, has_images)
+        return chosen, has_images and chosen != model
     if requested:
         info = model_info(requested)
         if info is None:

@@ -3,6 +3,23 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.10.0] - 2026-11-25
+
+Faster answers, and an optional free cloud or other backend.
+
+### Changed
+- **Faster defaults**: answers come from `llama3.2:3b` (2-3x faster than `llama3.1:8b` on CPU; set
+  `OLLAMA_MODEL=llama3.1:8b` for the slower, better model). Code mode uses `qwen2.5-coder:3b`.
+- **Context window** fixed at 4096 tokens (`OLLAMA_NUM_CTX`): less memory, faster prompt reading.
+- **No visible thinking step** in document answers by default (`SHOW_REASONING=false`): fewer tokens.
+- `start.ps1` starts Ollama with flash attention and an 8-bit context cache.
+
+### Added
+- **Other inference backends** (`LLM_PROVIDER=openai`): any OpenAI-compatible server answers the chat,
+  for example **Groq** (free key, no card, very fast; your messages leave this PC) or **LM Studio /
+  llama.cpp server** on this PC. Photos go to a vision model, Code mode to `CLOUD_CODE_MODEL`.
+  Document indexing still uses local Ollama embeddings.
+
 ## [1.9.0] - 2026-11-25
 
 Read links, Code mode, memory across chats, Google Sheets and a Telegram bot.

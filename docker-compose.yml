@@ -29,8 +29,20 @@ services:
       STORAGE_DIR: /app/data/uploads
       MAX_UPLOAD_MB: 20
       OLLAMA_URL: http://host.docker.internal:11434
-      OLLAMA_MODEL: llama3.1:8b
-      OLLAMA_FAST_MODEL: llama3.2:3b
+      # Speed: the 3B model answers about 2-3x faster than llama3.1:8b on this CPU. Set OLLAMA_MODEL=llama3.1:8b
+      # in .env for better (slower) answers; Just chat can still pick any installed model.
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_FAST_MODEL: ${OLLAMA_FAST_MODEL:-llama3.2:3b}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-4096}
+      # Document answers without the visible "thinking" step: fewer tokens, so faster.
+      SHOW_REASONING: ${SHOW_REASONING:-false}
+      # Optional faster backend (all free): LLM_PROVIDER=openai with Groq or LM Studio. See README "Speed".
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      CLOUD_MODEL: ${CLOUD_MODEL:-llama-3.1-8b-instant}
+      CLOUD_CODE_MODEL: ${CLOUD_CODE_MODEL:-}
+      CLOUD_VISION_MODEL: ${CLOUD_VISION_MODEL:-meta-llama/llama-4-scout-17b-16e-instruct}
       VISION_MODEL: qwen2.5vl:3b  # Just chat photos go to this model when the chosen one can't see
       VISION_KEEP_ALIVE: 2m
       # Keep the answer model loaded between questions (about 5 GB of RAM); 0 = unload at once.
@@ -56,7 +68,7 @@ services:
       DATASET_DIR: /app/data/datasets
       # v1.9 add-ons (all optional; empty = off). See README "Phone bot, Google Sheets, links and Code mode".
       READ_LINKS: ${READ_LINKS:-true}
-      CODE_MODEL: ${CODE_MODEL:-qwen2.5-coder:7b}
+      CODE_MODEL: ${CODE_MODEL:-qwen2.5-coder:3b}
       SHEETS_WEBAPP_URL: ${SHEETS_WEBAPP_URL:-}
       SHEETS_KEY: ${SHEETS_KEY:-}
       SHEETS_TAB: ${SHEETS_TAB:-}
@@ -88,8 +100,20 @@ services:
       STORAGE_DIR: /app/data/uploads
       MAX_UPLOAD_MB: 20
       OLLAMA_URL: http://host.docker.internal:11434
-      OLLAMA_MODEL: llama3.1:8b
-      OLLAMA_FAST_MODEL: llama3.2:3b
+      # Speed: the 3B model answers about 2-3x faster than llama3.1:8b on this CPU. Set OLLAMA_MODEL=llama3.1:8b
+      # in .env for better (slower) answers; Just chat can still pick any installed model.
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_FAST_MODEL: ${OLLAMA_FAST_MODEL:-llama3.2:3b}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-4096}
+      # Document answers without the visible "thinking" step: fewer tokens, so faster.
+      SHOW_REASONING: ${SHOW_REASONING:-false}
+      # Optional faster backend (all free): LLM_PROVIDER=openai with Groq or LM Studio. See README "Speed".
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      CLOUD_MODEL: ${CLOUD_MODEL:-llama-3.1-8b-instant}
+      CLOUD_CODE_MODEL: ${CLOUD_CODE_MODEL:-}
+      CLOUD_VISION_MODEL: ${CLOUD_VISION_MODEL:-meta-llama/llama-4-scout-17b-16e-instruct}
       EMBEDDING_MODEL: nomic-embed-text:latest
       QDRANT_URL: http://qdrant:6333
       CELERY_BROKER_URL: redis://redis:6379/0

@@ -37,6 +37,9 @@ HISTORY_MESSAGES = int(os.getenv("HISTORY_MESSAGES", "4"))
 # takes 20-70 s on this kind of PC, so keeping it loaded makes the next answer start at once.
 # Uses about 5 GB of RAM while loaded; "0" unloads right away, "-1" keeps it forever.
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+# Context window (tokens). Smaller = less memory and faster prompt reading on CPU; prompts here are
+# kept under about 3,000 tokens, so 4096 is enough. 0 = Ollama's own default.
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
 HISTORY_CHARS = int(os.getenv("HISTORY_CHARS", "300"))  # long past answers are shortened in the prompt
 
 NOT_FOUND = "I cannot find that in the documents."
@@ -95,6 +98,18 @@ class Plan:
 
 def ollama_chat(messages: list[dict], *, model: str, stream: bool, tools: list | None = None,
                 options: dict | None = None, response_format: dict | None = None, keep_alive: str | None = None):
+    from . import cloud
+    if cloud.enabled():
+        try:
+            return cloud.chat(messages, model=model, stream=stream, tools=tools, options=options,
+                              response_format=response_format)
+        except requests.RequestException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            hint = (" The free limit may be used up; wait a minute." if status == 429 else
+                    " Check LLM_API_KEY." if status in (401, 403) else "")
+            raise AssistantError(f"The cloud model service did not answer ({status or type(exc).__name__}).{hint}") from exc
+    if OLLAMA_NUM_CTX:
+        options = {"num_ctx": OLLAMA_NUM_CTX, **(options or {})}
     body: dict = {"model": model, "messages": messages, "stream": stream}
     if keep_alive:
         body["keep_alive"] = keep_alive
@@ -281,6 +296,9 @@ def warm_up(model: str | None = None, keep_alive: str | None = None) -> bool:
     """Load a model into memory without generating anything, in the background, so the next
     question doesn't wait for it. Returns False if that model is already being loaded."""
     import threading
+    from . import cloud
+    if cloud.enabled():
+        return False                 # nothing to load: the cloud service is always ready
     model = model or OLLAMA_MODEL
     if model in _warming:
         return False

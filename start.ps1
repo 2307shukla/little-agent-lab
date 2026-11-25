@@ -23,6 +23,9 @@ $tags = Get-OllamaTags
 if (-not $tags) {
     Write-Host "Starting the local Ollama server..."
     $env:OLLAMA_HOST = "0.0.0.0:11434"
+    # Faster on CPU: flash attention and a half-size (8-bit) context cache.
+    $env:OLLAMA_FLASH_ATTENTION = "1"
+    $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
     Start-Process -FilePath (Get-Command ollama).Source -ArgumentList "serve" -WindowStyle Hidden
     for ($attempt = 0; $attempt -lt 30 -and -not $tags; $attempt++) {
         Start-Sleep -Seconds 2

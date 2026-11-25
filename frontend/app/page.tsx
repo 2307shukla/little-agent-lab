@@ -1572,7 +1572,7 @@ export default function Home() {
                     <button type="button" className={codeMode ? "" : "on"} aria-pressed={!codeMode} onClick={() => setCodeMode(false)} disabled={asking}
                       title="Normal chat with the general model">💬 <span className="hide-narrow">Chat</span></button>
                     <button type="button" className={codeMode ? "on" : ""} aria-pressed={codeMode} onClick={() => setCodeMode(true)} disabled={asking}
-                      title={codeModel ? `Code mode: answers from ${codeModel} with a coding prompt` : "Code mode: coding prompt (install a coding model, e.g. ollama pull qwen2.5-coder:7b, for better code)"}>{"</>"} <span className="hide-narrow">Code</span></button>
+                      title={codeModel ? `Code mode: answers from ${codeModel} with a coding prompt` : "Code mode: coding prompt (install a coding model, e.g. ollama pull qwen2.5-coder:3b, for better code)"}>{"</>"} <span className="hide-narrow">Code</span></button>
                   </div>
                   <button className="ghost-button" type="button" onClick={() => void openInstructions()} title="Custom instructions: about you and how to answer">⚙ <span className="hide-narrow">Instructions</span></button>
                   <button className="ghost-button" type="button" onClick={() => void openMemories()} title="Facts the assistant remembers in every Just chat">🧠 <span className="hide-narrow">Memory</span></button>
