@@ -17,3 +17,10 @@ logs/
 
 # Phone gateway root certificate (exported locally)
 certs/
+
+# Secrets and keys: never commit them
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
