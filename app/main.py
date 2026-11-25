@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from . import (auth, datasets, figures, general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
                telegram, tracing, voice, webpage, websearch)
-from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, AssistantError, Plan, ReasoningSplitter,
+from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, OLLAMA_FAST_MODEL, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, ollama_chat, plan_question, speed_info, stream_chat_tokens, warm_up)
 from .database import Base, SessionLocal, engine
 from .version import VERSION
@@ -334,6 +334,16 @@ def voice_speak(request: SpeakRequest):
 @app.get("/documents")
 def list_documents(db: Session = Depends(get_db)):
     documents = db.query(models.Document).order_by(models.Document.created_at.desc()).limit(50).all()
+    ids = [doc.id for doc in documents]
+    tags: dict[int, list[int]] = {}
+    collections: dict[int, list[int]] = {}
+    if ids:
+        for doc_id, tag_id in (db.query(models.DocumentTagMember.document_id, models.DocumentTagMember.tag_id)
+                               .filter(models.DocumentTagMember.document_id.in_(ids)).all()):
+            tags.setdefault(doc_id, []).append(tag_id)
+        for doc_id, col_id in (db.query(models.DocumentCollectionMember.document_id, models.DocumentCollectionMember.collection_id)
+                               .filter(models.DocumentCollectionMember.document_id.in_(ids)).all()):
+            collections.setdefault(doc_id, []).append(col_id)
     return [
         {
             "document_id": doc.id,
@@ -341,6 +351,8 @@ def list_documents(db: Session = Depends(get_db)):
             "status": doc.status,
             "created_at": doc.created_at,
             "processed_at": doc.processed_at,
+            "tag_ids": sorted(tags.get(doc.id, [])),
+            "collection_ids": sorted(collections.get(doc.id, [])),
         }
         for doc in documents
     ]
@@ -2309,85 +2321,98 @@ def telegram_register(http_request: Request):
 # ============ NEW FEATURES: Analytics, Suggestions, Batch Operations ============
 
 @app.get("/analytics/overview")
-def analytics_overview(db: Session = Depends(get_db)):
-    """Get usage analytics and insights dashboard data."""
+def analytics_overview(days: int = 14, db: Session = Depends(get_db)):
+    """Usage at a glance: totals, questions per day, chats by kind, most-discussed documents, feedback."""
+    days = max(1, min(days, 90))
     total_documents = db.query(models.Document).count()
-    processed_documents = db.query(models.Document).filter(models.Document.status == "processed").count()
+    processed_documents = db.query(models.Document).filter(models.Document.status == "completed").count()
     total_chats = db.query(models.ChatSession).count()
     total_messages = db.query(models.ChatMessage).count()
+    questions = db.query(models.ChatMessage).filter(models.ChatMessage.role == "user").count()
 
-    # Most-asked documents
-    most_asked = db.query(
-        models.Document.id,
-        models.Document.filename,
-        models.ChatSession.document_id
-    ).join(
-        models.ChatSession,
-        models.Document.id == models.ChatSession.document_id
-    ).group_by(
-        models.Document.id
-    ).order_by(
-        func.count(models.ChatSession.id).desc()
-    ).limit(5).all()
+    since = datetime.now(timezone.utc) - timedelta(days=days - 1)
+    since = since.replace(hour=0, minute=0, second=0, microsecond=0)
+    per_day: dict[str, int] = {}
+    for (created,) in (db.query(models.ChatMessage.created_at)
+                       .filter(models.ChatMessage.role == "user", models.ChatMessage.created_at >= since).all()):
+        if created is not None:
+            key = created.date().isoformat()
+            per_day[key] = per_day.get(key, 0) + 1
+    timeline = [{"date": (since + timedelta(days=i)).date().isoformat(),
+                 "questions": per_day.get((since + timedelta(days=i)).date().isoformat(), 0)} for i in range(days)]
 
-    # Recent activity
-    recent_messages = db.query(models.ChatMessage).order_by(
-        models.ChatMessage.created_at.desc()
-    ).limit(10).all()
+    by_mode = {"general": 0, "documents": 0, "data": 0}
+    for mode, count in db.query(models.ChatSession.mode, func.count(models.ChatSession.id)).group_by(models.ChatSession.mode).all():
+        by_mode[mode or "documents"] = by_mode.get(mode or "documents", 0) + count
 
+    top = (db.query(models.ChatSession.document_id, func.count(models.ChatMessage.id))
+           .join(models.ChatMessage, models.ChatMessage.session_id == models.ChatSession.id)
+           .filter(models.ChatSession.document_id.isnot(None), models.ChatMessage.role == "user")
+           .group_by(models.ChatSession.document_id)
+           .order_by(func.count(models.ChatMessage.id).desc()).limit(5).all())
+    names = {d.id: d.filename for d in db.query(models.Document).filter(models.Document.id.in_([t[0] for t in top])).all()} if top else {}
+
+    feedback = dict(db.query(models.ChatMessage.feedback, func.count(models.ChatMessage.id))
+                    .filter(models.ChatMessage.feedback.isnot(None)).group_by(models.ChatMessage.feedback).all())
     return {
         "statistics": {
             "total_documents": total_documents,
             "processed_documents": processed_documents,
             "total_chats": total_chats,
             "total_messages": total_messages,
-            "processing_rate": f"{(processed_documents/max(total_documents, 1)*100):.1f}%"
+            "questions": questions,
+            "processing_rate": f"{(processed_documents / max(total_documents, 1) * 100):.1f}%",
+            "memories": db.query(models.Memory).count(),
+            "collections": db.query(models.DocumentCollection).count(),
+            "tags": db.query(models.DocumentTag).count(),
         },
-        "most_asked_documents": [
-            {"document_id": doc[0], "filename": doc[1], "chat_count": db.query(models.ChatSession).filter(
-                models.ChatSession.document_id == doc[0]
-            ).count()} for doc in most_asked
-        ],
-        "recent_activity_count": len(recent_messages)
+        "timeline": timeline,
+        "chats_by_kind": by_mode,
+        "most_asked_documents": [{"document_id": doc_id, "filename": names.get(doc_id, f"Document {doc_id}"),
+                                  "questions": count} for doc_id, count in top],
+        "feedback": {"up": feedback.get("up", 0), "down": feedback.get("down", 0)},
+        "recent_activity_count": sum(per_day.values()),
     }
+
+
+SUGGESTION_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)]|q\d*[:.)])\s*", re.I)
+
+
+def clean_suggestions(content: str) -> list[str]:
+    """Up to 3 distinct questions from the model's reply, without numbering or quotes."""
+    out = []
+    for line in content.splitlines():
+        line = SUGGESTION_PREFIX_RE.sub("", line).strip().strip("\"'`*").strip()
+        if len(line) < 8 or len(line) > 140 or line.lower().startswith(("here are", "sure", "follow-up")):
+            continue
+        if not line.endswith("?"):
+            line = line.rstrip(".") + "?"
+        if line.lower() not in {x.lower() for x in out}:
+            out.append(line)
+    return out[:3]
 
 
 @app.get("/suggestions/follow-up")
 def suggest_follow_up(session_id: str, db: Session = Depends(get_db)):
-    """Generate AI-suggested follow-up questions based on the current chat."""
+    """Three short follow-up questions for the latest answer in a chat (empty when there is none)."""
     session = db.get(models.ChatSession, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Chat session not found")
-
-    messages = db.query(models.ChatMessage).filter(
-        models.ChatMessage.session_id == session_id
-    ).order_by(models.ChatMessage.created_at.desc()).limit(4).all()
-
-    if not messages or len(messages) < 2:
-        return {"suggestions": ["Tell me more", "Can you elaborate?", "What about...?"]}
-
-    # Build context from last assistant message
-    last_answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
-    if not last_answer:
-        return {"suggestions": ["What else would you like to know?", "Any other questions?", "Tell me more"]}
-
+    recent = (db.query(models.ChatMessage).filter(models.ChatMessage.session_id == session_id)
+              .order_by(models.ChatMessage.id.desc()).limit(4).all())
+    answer = next((m for m in recent if m.role == "assistant"), None)
+    if answer is None:
+        return {"suggestions": []}
+    question = next((m.content for m in recent if m.role == "user" and m.id < answer.id), "")
+    prompt = ("Suggest 3 short follow-up questions (under 12 words each) the user might ask next. "
+              "Reply with only the 3 questions, one per line, no numbering.\n\n"
+              f"Question: {question[:300]}\nAnswer: {answer.content[:800]}")
     try:
-        prompt = f"""Based on this answer, suggest 3 short follow-up questions the user might ask next.
-Answer: {last_answer[:500]}
-
-Return ONLY 3 questions, one per line, without numbering or bullets."""
-
-        reply = ollama_chat(
-            [{"role": "system", "content": "You are a helpful assistant suggesting follow-up questions."},
-             {"role": "user", "content": prompt}],
-            model=OLLAMA_FAST_MODEL, stream=False, options={"temperature": 0.7, "num_predict": 50}
-        ).json()
-
-        content = reply.get("message", {}).get("content", "")
-        suggestions = [q.strip() for q in content.split("\n") if q.strip()][:3]
-        return {"suggestions": suggestions or ["Tell me more", "Can you elaborate?", "What else?"]}
-    except Exception:
-        return {"suggestions": ["Tell me more", "Can you elaborate?", "What else do you want to know?"]}
+        reply = ollama_chat([{"role": "user", "content": prompt}], model=OLLAMA_FAST_MODEL, stream=False,
+                            options={"temperature": 0.6, "num_predict": 80}).json()
+        return {"suggestions": clean_suggestions(reply.get("message", {}).get("content", ""))}
+    except (AssistantError, requests.RequestException, ValueError):
+        return {"suggestions": []}
 
 
 class BatchTagRequest(BaseModel):

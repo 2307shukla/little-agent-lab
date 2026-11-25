@@ -3,6 +3,26 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.11.0] - 2026-11-25
+
+Screens for collections, tags, usage stats and follow-up ideas (until now they were API-only).
+
+### Added
+- **Tags & collections** in Documents: ⋮ → 🏷 Tags & collections to create, attach and delete them;
+  filter buttons above the list; each document shows its tags. In "All documents" chat, "Search only…"
+  limits a new chat to one collection or tag.
+- **📊 Usage stats** (top bar): questions, chats, documents, memories, questions per day for the last
+  14 days, chats by kind, most-asked documents, 👍/👎 counts, and ⤓ Export workspace (JSON).
+- **💡 Follow-up ideas** under the latest answer: three suggested questions; click one to ask it.
+- `GET /documents` returns each document's `tag_ids` and `collection_ids`.
+
+### Fixed
+- Analytics counted documents with status "processed", which never happens ("completed" is used), so
+  it always showed 0%; its most-asked query also failed on PostgreSQL. Rewritten and tested.
+- Follow-up suggestions always fell back to generic text (a missing import was hidden by a broad
+  `except`) and looked at the oldest answer instead of the latest. They now return [] when there is
+  nothing to suggest, instead of filler.
+
 ## [1.10.0] - 2026-11-25
 
 Faster answers, and an optional free cloud or other backend.

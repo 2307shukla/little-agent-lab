@@ -20,6 +20,17 @@ type DocumentRow = {
   status: string;
   created_at: string;
   processed_at?: string | null;
+  tag_ids?: number[];
+  collection_ids?: number[];
+};
+type Label = { id: number; name: string; document_count: number; description?: string | null };
+type Analytics = {
+  statistics: { total_documents: number; processed_documents: number; total_chats: number; total_messages: number; questions: number;
+    memories: number; collections: number; tags: number };
+  timeline: { date: string; questions: number }[];
+  chats_by_kind: Record<string, number>;
+  most_asked_documents: { document_id: number; filename: string; questions: number }[];
+  feedback: { up: number; down: number };
 };
 type Source = { document_id: number | null; filename: string | null; page: number | null; excerpt: string; matched_by: string[]; kind?: string; url?: string; title?: string; web_index?: number };
 type ChatMessage = {
@@ -232,6 +243,16 @@ export default function Home() {
   // Chat is the home screen; documents, insights and spreadsheets are on the second tab.
   const [view, setView] = useState<"chat" | "docs" | "data">("chat");
   const [docMenu, setDocMenu] = useState<number | null>(null);  // the open ⋮ menu in the document list
+  const [tags, setTags] = useState<Label[]>([]);
+  const [collections, setCollections] = useState<Label[]>([]);
+  const [docGroup, setDocGroup] = useState("");                    // "" | "t:<tag id>" | "c:<collection id>"
+  const [organizeDoc, setOrganizeDoc] = useState<number | null>(null);
+  const [newTag, setNewTag] = useState("");
+  const [newCollection, setNewCollection] = useState("");
+  const [labelError, setLabelError] = useState("");
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [stats, setStats] = useState<Analytics | null>(null);
+  const [suggestions, setSuggestions] = useState<Record<string, string[] | "loading">>({});
   const [chatListOpen, setChatListOpen] = useState(false);  // phones: past chats behind ☰
   const attachRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -727,6 +748,15 @@ export default function Home() {
     }
   }, [loadSession]);
 
+  const loadLabels = useCallback(async () => {
+    const [t, c] = await Promise.all([
+      fetch(`${API}/tags`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch(`${API}/collections`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    ]);
+    setTags(t); setCollections(c);
+  }, []);
+  useEffect(() => { void loadLabels(); }, [loadLabels]);
+
   const refreshDocuments = useCallback(async () => {
     try {
       const response = await fetch(`${API}/documents`);
@@ -1005,6 +1035,65 @@ export default function Home() {
     setInstructionsState("idle");
     const body = await fetch(`${API}/settings/instructions`).then((r) => r.json()).catch(() => null);
     if (body) { setInstructions(body.instructions ?? ""); setInstructionsSaved(body.instructions ?? ""); }
+  }
+
+  async function toggleLabel(kind: "tag" | "collection", labelId: number, documentId: number, on: boolean) {
+    setLabelError("");
+    const url = kind === "tag" ? `${API}/documents/${documentId}/tags/${labelId}` : `${API}/collections/${labelId}/documents/${documentId}`;
+    const response = await fetch(url, { method: on ? "POST" : "DELETE" }).catch(() => null);
+    if (!response?.ok) setLabelError("Could not save that change.");
+    await Promise.all([refreshDocuments(), loadLabels()]);
+  }
+
+  async function createLabel(kind: "tag" | "collection", documentId: number | null) {
+    const name = (kind === "tag" ? newTag : newCollection).trim();
+    if (!name) return;
+    setLabelError("");
+    const response = await fetch(`${API}/${kind === "tag" ? "tags" : "collections"}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    }).catch(() => null);
+    if (!response?.ok) {
+      const body = await response?.json().catch(() => ({}));
+      setLabelError(typeof body?.detail === "string" ? body.detail : `Could not create that ${kind}.`);
+      return;
+    }
+    const created = await response.json();
+    if (kind === "tag") setNewTag(""); else setNewCollection("");
+    if (documentId !== null) await toggleLabel(kind, created.id, documentId, true);
+    else await loadLabels();
+  }
+
+  async function deleteLabel(kind: "tag" | "collection", label: Label) {
+    if (!window.confirm(`Delete the ${kind} "${label.name}"? Documents stay; only the ${kind} is removed.`)) return;
+    await fetch(`${API}/${kind === "tag" ? "tags" : "collections"}/${label.id}`, { method: "DELETE" }).catch(() => null);
+    if (docGroup === `${kind === "tag" ? "t" : "c"}:${label.id}`) setDocGroup("");
+    await Promise.all([refreshDocuments(), loadLabels()]);
+  }
+
+  async function openStats() {
+    setStatsOpen(true);
+    setStats(null);
+    const body = await fetch(`${API}/analytics/overview?days=14`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    setStats(body);
+  }
+
+  async function exportWorkspace() {
+    const response = await fetch(`${API}/export/workspace`).catch(() => null);
+    if (!response?.ok) return;
+    const blob = new Blob([JSON.stringify(await response.json(), null, 2)], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `little-agent-lab-workspace-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  async function loadSuggestions(messageId: string) {
+    if (!sessionId) return;
+    setSuggestions((all) => ({ ...all, [messageId]: "loading" }));
+    const body = await fetch(`${API}/suggestions/follow-up?session_id=${encodeURIComponent(sessionId)}`)
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    setSuggestions((all) => ({ ...all, [messageId]: body?.suggestions ?? [] }));
   }
 
   async function savePastChats(on: boolean) {
@@ -1501,6 +1590,9 @@ export default function Home() {
 
   const busy = phase === "uploading" || phase === "processing";
   const completedDocuments = documents.filter((d) => d.status === "completed");
+  const visibleDocuments = documents.filter((d) => (!docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase()))
+    && (!docGroup || (docGroup.startsWith("t:") ? d.tag_ids?.includes(Number(docGroup.slice(2))) : d.collection_ids?.includes(Number(docGroup.slice(2))))));
+  const tagName = (id: number) => tags.find((t) => t.id === id)?.name ?? "";
   const documentChatReady = result?.status === "completed" && !!selectedId;
   const lastUserId = [...messages].reverse().find((m) => m.role === "user")?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === "assistant")?.id;
@@ -1521,6 +1613,7 @@ export default function Home() {
           <button type="button" className={view === "data" ? "active" : ""} aria-current={view === "data" ? "page" : undefined} onClick={() => setView("data")}>▦ <span>Data</span></button>
         </nav>
         <div className="topbar-actions">
+        <button type="button" className="theme-button" onClick={() => void openStats()} title="Usage stats and workspace export" aria-label="Usage stats">📊</button>
         <button type="button" className="theme-button" onClick={() => setTheme((t) => (t === "system" ? "dark" : t === "dark" ? "light" : "system"))} title={`Theme: ${theme} (click to change)`} aria-label={`Colour theme: ${theme}`}>
           {theme === "dark" ? "☾" : theme === "light" ? "☀" : "◐"}
         </button>
@@ -1653,6 +1746,22 @@ export default function Home() {
           {chatScope === "workspace" && (
             <div className="scope-docs">
               <span className="step">{sessionId ? "THIS CHAT SEARCHES" : "SEARCHING"} · {(workspaceIds ?? completedDocuments.map((d) => d.document_id)).length} OF {completedDocuments.length} DOCUMENTS</span>
+              {!sessionId && (collections.length > 0 || tags.length > 0) && (
+                <select className="model-select scope-select" aria-label="Search a collection or tag" value=""
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (!value) return;
+                    if (value === "all") { setWorkspaceIds(null); return; }
+                    const id = Number(value.slice(2));
+                    const ids = completedDocuments.filter((d) => (value.startsWith("c:") ? d.collection_ids : d.tag_ids)?.includes(id)).map((d) => d.document_id);
+                    setWorkspaceIds(ids.length ? ids : null);
+                  }} disabled={asking}>
+                  <option value="">Search only…</option>
+                  <option value="all">All documents</option>
+                  {collections.map((c) => <option key={`c${c.id}`} value={`c:${c.id}`}>📁 {c.name}</option>)}
+                  {tags.map((t) => <option key={`t${t.id}`} value={`t:${t.id}`}>#{t.name}</option>)}
+                </select>
+              )}
               <div className="entity-chips">
                 {completedDocuments.map((d) => {
                   const included = workspaceIds === null || workspaceIds.includes(d.document_id);
@@ -1772,6 +1881,19 @@ export default function Home() {
                       </a>
                     ))}
                   </div>
+                )}
+                {m.id === lastAssistantId && !m.pending && !asking && sessionId && m.content && !m.error && (
+                  suggestions[m.id] === undefined ? (
+                    <button type="button" className="speak-button ideas-button" onClick={() => void loadSuggestions(m.id)} title="Suggest follow-up questions">💡 Follow-up ideas</button>
+                  ) : suggestions[m.id] === "loading" ? (
+                    <span className="ideas-loading"><span className="spinner small" /> Thinking of follow-ups…</span>
+                  ) : (suggestions[m.id] as string[]).length > 0 ? (
+                    <div className="ideas" role="group" aria-label="Follow-up questions">
+                      {(suggestions[m.id] as string[]).map((q) => (
+                        <button type="button" key={q} className="doc-chip" onClick={() => void sendQuestion(q, false)}>{q}</button>
+                      ))}
+                    </div>
+                  ) : <span className="ideas-loading">No follow-up ideas this time.</span>
                 )}
               </div>
             ))}
@@ -2050,16 +2172,30 @@ export default function Home() {
             <span className="file-kind">{documents.length} SAVED</span>
           </div>
         </div>
+        {(tags.length > 0 || collections.length > 0) && documents.length > 0 && (
+          <div className="label-filter" role="group" aria-label="Filter by collection or tag">
+            <button type="button" className={`doc-chip ${docGroup === "" ? "on" : ""}`} onClick={() => setDocGroup("")} aria-pressed={docGroup === ""}>All</button>
+            {collections.map((c) => (
+              <button type="button" key={`c${c.id}`} className={`doc-chip ${docGroup === `c:${c.id}` ? "on" : ""}`} aria-pressed={docGroup === `c:${c.id}`}
+                onClick={() => setDocGroup(docGroup === `c:${c.id}` ? "" : `c:${c.id}`)} title={c.description ?? `Collection · ${c.document_count} documents`}>📁 {c.name} <small>{c.document_count}</small></button>
+            ))}
+            {tags.map((t) => (
+              <button type="button" key={`t${t.id}`} className={`doc-chip ${docGroup === `t:${t.id}` ? "on" : ""}`} aria-pressed={docGroup === `t:${t.id}`}
+                onClick={() => setDocGroup(docGroup === `t:${t.id}` ? "" : `t:${t.id}`)}>#{t.name} <small>{t.document_count}</small></button>
+            ))}
+          </div>
+        )}
         {documents.length === 0 ? <p className="history-empty">Uploaded documents will appear here.</p> : (
           <div className="history-list">
-            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).length === 0 && (
-              <p className="history-empty">No documents match “{docFilter}”.</p>
+            {visibleDocuments.length === 0 && (
+              <p className="history-empty">No documents match{docFilter.trim() ? ` “${docFilter}”` : " this filter"}.</p>
             )}
-            {documents.filter((d) => !docFilter.trim() || d.filename.toLowerCase().includes(docFilter.trim().toLowerCase())).map((document) => (
+            {visibleDocuments.map((document) => (
               <div className={`history-item ${selectedId === document.document_id ? "selected" : ""}`} key={document.document_id}>
                 <button className={`history-row ${selectedId === document.document_id ? "selected" : ""}`} type="button" onClick={() => { setDocMenu(null); void openDocument(document.document_id); }} title={document.filename}>
                   <span className="doc-icon" aria-hidden="true">📄</span>
-                  <span className="doc-info"><strong>{document.filename}</strong><small>{new Date(document.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</small></span>
+                  <span className="doc-info"><strong>{document.filename}</strong><small>{new Date(document.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                    {document.tag_ids?.map((id) => tagName(id) && <span className="tag-chip" key={id}>#{tagName(id)}</span>)}</small></span>
                   <span className={`status-dot ${document.status}`} title={document.status} aria-label={document.status} />
                 </button>
                 <div className="row-menu">
@@ -2068,6 +2204,7 @@ export default function Home() {
                     <div className="menu" role="menu">
                       {document.status === "completed" && <button type="button" role="menuitem" onClick={() => { setDocMenu(null); void openDocument(document.document_id).then(() => setView("chat")); }}>💬 Chat about it</button>}
                       <button type="button" role="menuitem" onClick={() => { setDocMenu(null); void openDocument(document.document_id); }}>📄 Open</button>
+                      <button type="button" role="menuitem" onClick={() => { setDocMenu(null); setLabelError(""); setOrganizeDoc(document.document_id); }}>🏷 Tags & collections</button>
                       <button type="button" role="menuitem" onClick={() => { setDocMenu(null); void renameDocument(document.document_id, document.filename); }}>✎ Rename</button>
                       <button type="button" role="menuitem" className="danger" disabled={document.status === "processing"} onClick={() => { setDocMenu(null); void deleteDocument(document.document_id, document.filename); }}>🗑 Delete</button>
                     </div>
@@ -2202,6 +2339,98 @@ export default function Home() {
         {dataError && <p className="ask-error" role="alert">{dataError}</p>}
       </section>
       </>)}
+      {organizeDoc !== null && (() => {
+        const doc = documents.find((d) => d.document_id === organizeDoc);
+        if (!doc) return null;
+        return (
+          <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setOrganizeDoc(null); }}>
+            <div className="modal organize" role="dialog" aria-modal="true" aria-labelledby="organize-title">
+              <h3 id="organize-title">🏷 {doc.filename}</h3>
+              <p className="modal-hint">Collections group documents (e.g. Work, Bills). Tags are quick labels. Filter the list by either, or search only a collection in “All documents” chat.</p>
+              {(["collection", "tag"] as const).map((kind) => {
+                const labels = kind === "tag" ? tags : collections;
+                const mine = (kind === "tag" ? doc.tag_ids : doc.collection_ids) ?? [];
+                return (
+                  <fieldset key={kind} className="label-set">
+                    <legend>{kind === "tag" ? "Tags" : "Collections"}</legend>
+                    {labels.length === 0 && <p className="modal-hint">None yet.</p>}
+                    {labels.map((label) => (
+                      <span className="label-row" key={label.id}>
+                        <label><input type="checkbox" checked={mine.includes(label.id)} onChange={(event) => void toggleLabel(kind, label.id, doc.document_id, event.target.checked)} />
+                          {kind === "tag" ? `#${label.name}` : `📁 ${label.name}`} <small>{label.document_count}</small></label>
+                        <button type="button" className="icon-button" onClick={() => void deleteLabel(kind, label)} aria-label={`Delete ${kind} ${label.name}`} title={`Delete this ${kind}`}>×</button>
+                      </span>
+                    ))}
+                    <form className="label-new" onSubmit={(event) => { event.preventDefault(); void createLabel(kind, doc.document_id); }}>
+                      <input value={kind === "tag" ? newTag : newCollection} maxLength={kind === "tag" ? 50 : 100}
+                        onChange={(event) => (kind === "tag" ? setNewTag : setNewCollection)(event.target.value)}
+                        placeholder={kind === "tag" ? "New tag, e.g. finance" : "New collection, e.g. Work"} aria-label={`New ${kind}`} />
+                      <button type="submit" className="ghost-button" disabled={!(kind === "tag" ? newTag : newCollection).trim()}>Add</button>
+                    </form>
+                  </fieldset>
+                );
+              })}
+              <div className="modal-row">
+                {labelError && <span className="modal-error">{labelError}</span>}
+                <button type="button" className="ask-button" onClick={() => setOrganizeDoc(null)}>Done</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {statsOpen && (
+        <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setStatsOpen(false); }}>
+          <div className="modal stats" role="dialog" aria-modal="true" aria-labelledby="stats-title">
+            <h3 id="stats-title">📊 Your workspace</h3>
+            {!stats ? <div className="answer-loading"><span className="spinner" /><span>Counting…</span></div> : (
+              <>
+                <div className="stat-tiles">
+                  {[["Questions asked", stats.statistics.questions], ["Chats", stats.statistics.total_chats],
+                    ["Documents", `${stats.statistics.processed_documents}/${stats.statistics.total_documents}`], ["Memories", stats.statistics.memories]]
+                    .map(([label, value]) => <div className="stat-tile" key={label as string}><strong>{value}</strong><span>{label}</span></div>)}
+                </div>
+                <h4>Questions per day · last 14 days</h4>
+                {(() => {
+                  const peak = Math.max(1, ...stats.timeline.map((d) => d.questions));
+                  return (
+                    <div className="day-bars" role="img" aria-label={`Questions per day: ${stats.timeline.map((d) => `${d.date} ${d.questions}`).join(", ")}`}>
+                      {stats.timeline.map((d) => (
+                        <span key={d.date} className="day-bar" title={`${new Date(d.date + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}: ${d.questions}`}>
+                          <i style={{ height: `${Math.max(d.questions ? 6 : 2, (d.questions / peak) * 100)}%` }} />
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
+                <div className="stats-columns">
+                  <div>
+                    <h4>Chats by kind</h4>
+                    <ul className="stats-list">
+                      <li><span>💬 Just chat</span><b>{stats.chats_by_kind.general ?? 0}</b></li>
+                      <li><span>📄 Documents</span><b>{stats.chats_by_kind.documents ?? 0}</b></li>
+                      <li><span>▦ Data</span><b>{stats.chats_by_kind.data ?? 0}</b></li>
+                      <li><span>👍 / 👎 answers</span><b>{stats.feedback.up} / {stats.feedback.down}</b></li>
+                    </ul>
+                  </div>
+                  <div>
+                    <h4>Most-asked documents</h4>
+                    {stats.most_asked_documents.length === 0 ? <p className="modal-hint">No document questions yet.</p> : (
+                      <ul className="stats-list">
+                        {stats.most_asked_documents.map((d) => <li key={d.document_id}><span>{d.filename}</span><b>{d.questions}</b></li>)}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+            <div className="modal-row">
+              <span className="modal-hint">Export saves document names, tags, collections and chats as JSON.</span>
+              <button type="button" className="ghost-button" onClick={() => void exportWorkspace()}>⤓ Export workspace</button>
+              <button type="button" className="ask-button" onClick={() => setStatsOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
       {view !== "chat" && <footer><span>LITTLE AGENT LAB{systemStatus?.version ? ` · v${systemStatus.version}` : ""}</span><span>Local tools. Small experiments. Useful results.</span></footer>}
     </main>
   );

@@ -53,7 +53,7 @@ def test_analytics_overview_with_data(client):
     """Analytics should count documents and chats."""
     # Create a document
     db = SessionLocal()
-    doc = models.Document(filename="test.pdf", object_key="test.pdf", status="processed")
+    doc = models.Document(filename="test.pdf", object_key="test.pdf", status="completed")
     db.add(doc)
     db.commit()
 
@@ -79,7 +79,7 @@ def test_analytics_overview_with_data(client):
 
 
 def test_suggest_follow_up_empty_chat(client):
-    """Should suggest default questions for empty chat."""
+    """An empty chat has nothing to follow up on."""
     db = SessionLocal()
     session = models.ChatSession(title="Empty Chat")
     db.add(session)
@@ -90,8 +90,7 @@ def test_suggest_follow_up_empty_chat(client):
     response = client.get(f"/suggestions/follow-up?session_id={session_id}")
     assert response.status_code == 200
     data = response.json()
-    assert "suggestions" in data
-    assert len(data["suggestions"]) >= 1
+    assert data["suggestions"] == []
 
 
 def test_suggest_follow_up_not_found(client):
@@ -282,3 +281,62 @@ def test_batch_collection_invalid_collection(client):
         "operation": "add"
     })
     assert response.status_code == 404
+
+
+def test_suggestions_follow_the_latest_answer_and_are_cleaned(client, monkeypatch):
+    from tests.test_chat import FakeOllama, use_ollama
+    from app import main as app_main
+    db = SessionLocal()
+    session = models.ChatSession(title="Chat", mode="general")
+    db.add(session)
+    db.commit()
+    for role, text in [("user", "What is Rust?"), ("assistant", "A systems language."),
+                       ("user", "Is it fast?"), ("assistant", "Yes, as fast as C++.")]:
+        db.add(models.ChatMessage(session_id=session.id, role=role, content=text))
+        db.commit()
+    session_id = session.id
+    db.close()
+    fake = use_ollama(monkeypatch, FakeOllama([], planner_reply=(
+        "Here are three questions:\n1. How does it compare to Go?\n2) Is it hard to learn\n- How does it compare to Go?")))
+    data = client.get(f"/suggestions/follow-up?session_id={session_id}").json()
+    assert data["suggestions"] == ["How does it compare to Go?", "Is it hard to learn?"]
+    prompt = fake.calls[-1]["messages"][-1]["content"]
+    assert "as fast as C++" in prompt and "Is it fast?" in prompt and fake.calls[-1]["model"] == app_main.OLLAMA_FAST_MODEL
+
+
+def test_analytics_timeline_kinds_and_top_documents(client):
+    db = SessionLocal()
+    doc = models.Document(filename="handbook.pdf", object_key="h.pdf", status="completed")
+    db.add(doc)
+    db.commit()
+    chat = models.ChatSession(document_id=doc.id, title="Doc chat")
+    general = models.ChatSession(title="Just chat", mode="general")
+    db.add_all([chat, general])
+    db.commit()
+    db.add_all([models.ChatMessage(session_id=chat.id, role="user", content="q1"),
+                models.ChatMessage(session_id=chat.id, role="user", content="q2"),
+                models.ChatMessage(session_id=general.id, role="user", content="hi"),
+                models.ChatMessage(session_id=general.id, role="assistant", content="hello", feedback="up")])
+    db.commit()
+    db.close()
+    data = client.get("/analytics/overview?days=7").json()
+    assert len(data["timeline"]) == 7 and data["timeline"][-1]["questions"] == 3
+    assert data["chats_by_kind"]["general"] == 1 and data["chats_by_kind"]["documents"] == 1
+    assert data["most_asked_documents"] == [{"document_id": doc.id, "filename": "handbook.pdf", "questions": 2}]
+    assert data["feedback"] == {"up": 1, "down": 0} and data["statistics"]["questions"] == 3
+
+
+def test_documents_list_includes_tags_and_collections(client):
+
+    db = SessionLocal()
+    doc = models.Document(filename="a.pdf", object_key="a-tags.pdf", status="completed")
+    db.add(doc)
+    db.commit()
+    doc_id = doc.id
+    db.close()
+    tag = client.post("/tags", json={"name": "finance"}).json()
+    col = client.post("/collections", json={"name": "Work"}).json()
+    client.post(f"/documents/{doc_id}/tags/{tag['id']}")
+    client.post(f"/collections/{col['id']}/documents/{doc_id}")
+    row = next(d for d in client.get("/documents").json() if d["document_id"] == doc_id)
+    assert row["tag_ids"] == [tag["id"]] and row["collection_ids"] == [col["id"]]
