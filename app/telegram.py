@@ -153,6 +153,7 @@ def handle_update(update: dict) -> None:
     chat_id = str(message["chat"]["id"])
     try:
         if chat_id not in ALLOWED:
+            print(f"Message from chat id {chat_id}, which is not in TELEGRAM_ALLOWED_CHAT_IDS")
             send(chat_id, f"Your chat id is {chat_id}. Add it to TELEGRAM_ALLOWED_CHAT_IDS in Little Agent Lab's "
                           ".env to use this bot.")
             return
