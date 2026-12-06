@@ -401,15 +401,30 @@ git switch -c feature/name    # a branch for bigger changes
 - No secrets in code: the backup passphrase, SearXNG secret and optional S3 and webhook keys come from `.env`.
 - Every port listens on `127.0.0.1` only, so other devices on your network cannot reach the app.
 - Model-written code runs only in the locked-down sandbox.
+- The threat model and how to report a vulnerability are in [SECURITY.md](SECURITY.md).
 
 ## Run the tests
 
-The unit tests use SQLite and stub out Ollama and Qdrant, so the stack does not need to be running. Run them inside the API image, which already has every dependency:
+The unit tests use SQLite and stub out Ollama, Qdrant, Redis and the sandbox, so the stack does not need to be running. Run them inside the API image, which already has every dependency:
 
 ```powershell
 docker compose build api
 docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c "pip install -q pytest httpx && python -m pytest -q tests"
 ```
+
+To see line coverage (the CI gate is 80%; current coverage is ~87%):
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src --entrypoint sh little-agent-lab-api -c "pip install -q pytest pytest-cov httpx && python -m pytest -q --cov=app --cov-report=term-missing tests"
+```
+
+### Continuous integration
+
+Every push and pull request runs GitHub Actions (badge at the top):
+
+- **tests** — API tests with the coverage gate, the sandbox escape and resource-limit tests, a frontend TypeScript type check, and the backup tool's crypto and tamper-detection tests (`.github/workflows/tests.yml`).
+- **codeql** — static security analysis of the Python and TypeScript code, also run weekly so advisories published later are still caught (`.github/workflows/codeql.yml`).
+- **Dependabot** — weekly grouped updates for pip, npm, GitHub Actions and the Docker base images (`.github/dependabot.yml`).
 
 ## Notes
 
