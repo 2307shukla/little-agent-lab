@@ -3,6 +3,35 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.12.0] - 2026-12-07
+
+Agents platform: build custom agents and run them alone, in teams, in swarms or in workflows, with
+tool calling, self-correction, human approval, analytics and role-based API keys. New 🤖 Agents page.
+
+### Added
+- **Agent builder and registry:** custom agents with a role, instructions, model, tools and temperature;
+  every edit is versioned and can be restored; export/import to share; one-click deploy to an invoke endpoint.
+- **Agent marketplace:** 8 templates (Researcher, Data Analyst, Writer, Reviewer, Code Generator, Document
+  Intelligence, Planner, Support) installed with one click.
+- **Plugin system and tool calling:** search documents, list documents, knowledge graph, web search,
+  calculator and a sandboxed Python code interpreter; each agent may use only the tools it is given, and the
+  catalog reports which tools are available right now.
+- **Reflection and self-correction:** a reviewer pass checks each answer and the agent revises it once.
+- **Multi-agent orchestration:** a planner decomposes the goal and assigns steps to agents, which build on
+  each other's results; **swarm** runs agents in parallel and merges their answers.
+- **Human in the loop:** a team plan or any workflow step can wait for approval; approve or reject.
+- **Workflows:** visual builder, `{input}` / `{previous}` placeholders, execution history, webhook triggers
+  (HMAC token, `AGENT_WEBHOOK_SECRET`) and **scheduled agents** (every N minutes).
+- **Autonomous research mode:** sub-questions, sources from documents and the web, a cited report, self-review.
+- **Playground and debugger:** try an agent with unsaved overrides and inspect every model and tool step.
+- **A/B prompt testing** with an LLM judge, and **benchmarks** (pass rate, latency, tokens) per agent.
+- **Monitoring and analytics:** runs, success rate, tokens, estimated cost (`AGENT_COST_PER_1K_TOKENS`),
+  runs per day, top agents, recent failures, health, and a 0-100 **scorecard** with a grade per agent.
+- **Knowledge graph** from document insights: documents, people, organizations and amounts, and links
+  between entities that appear in the same documents.
+- **Team access with roles:** API keys (viewer, editor, admin), stored as hashes; the gateway accepts them.
+- **Agent SDK:** `sdk/little_agent_lab.py`, a small Python client for the agent API.
+
 ## [1.11.0] - 2026-11-25
 
 Screens for collections, tags, usage stats and follow-up ideas (until now they were API-only).
