@@ -30,6 +30,8 @@ Everything runs on your machine: Ollama on Windows, and the rest in Docker. Noth
 
 ## Hosted demo (Render)
 
+**Live demo:** https://little-agent-lab-web.onrender.com (no sign-in; the first visit after a quiet spell can take about a minute)
+
 The full app runs on your machine. A smaller **hosted demo** (chat and the Agents platform) can run on
 Render's free plan with a hosted model (Google Gemini) and Neon Postgres; document upload, voice and the Python
 sandbox stay local-only.
