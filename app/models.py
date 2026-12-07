@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .database import Base
@@ -196,7 +196,7 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text)
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)   # None = the default model
     tools_json: Mapped[str] = mapped_column(Text, default="[]")
-    temperature: Mapped[float] = mapped_column(default=0.3)
+    temperature: Mapped[float] = mapped_column(Float, default=0.3)
     reflect: Mapped[bool] = mapped_column(Boolean, default=True)              # self-review and revise once
     template_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)

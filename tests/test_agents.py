@@ -6,8 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app import agent_engine, agent_tools, agents, knowledge_graph
-from tests.test_api import SessionLocal, client, fresh_db, main, models  # noqa: F401
+# test_api configures the database (SQLite) and environment, so it must be imported before the app.
+from tests.test_api import SessionLocal, client, fresh_db, main, models  # noqa: F401, I001
+from app import agent_engine, agent_tools, agents, knowledge_graph  # noqa: E402
 
 
 class FakeLLM:
