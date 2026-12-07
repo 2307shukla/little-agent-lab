@@ -26,8 +26,10 @@ services:
         value: gemini-3.5-flash-lite
       - key: CLOUD_VISION_MODEL
         value: gemini-3.5-flash-lite
-      - key: AUTH_REQUIRED
-        value: "true"
+      - key: AUTH_REQUIRED         # open demo: anyone with the link can try it
+        value: "false"
+      - key: RATE_LIMIT_PER_MINUTE # shared cap behind Render's proxy, protects the free model quota
+        value: "10"
       - key: LAN_USER
         value: demo
       - key: LAN_PASSWORD_HASH     # bcrypt hash of the demo password (see README)
