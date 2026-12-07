@@ -37,6 +37,11 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
     method, headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
+  // Signed out on the hosted demo or the phone gateway: go to the login page.
+  if (response.status === 401 && window.location.protocol === "https:") {
+    window.location.href = "/login?next=/agents";
+    throw new Error("Please sign in.");
+  }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
   if (!response.ok) {

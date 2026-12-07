@@ -173,13 +173,18 @@ async def lifespan(app: FastAPI):
     voice.prepare_in_background()
     if os.getenv("MODEL_WARMUP", "true").strip().lower() in {"1", "true", "yes", "on"}:
         warm_up()  # load the answer model now, so the first question doesn't wait for it
+    # The hosted demo runs without Qdrant (document search is local-only there): don't block startup.
+    qdrant_required = os.getenv("QDRANT_REQUIRED", "true").strip().lower() in {"1", "true", "yes", "on"}
     last_error = None
-    for attempt in range(12):
+    for attempt in range(12 if qdrant_required else 1):
         try:
             ensure_qdrant_collection()
             break
         except Exception as exc:
             last_error = exc
+            if not qdrant_required:
+                print(f"Qdrant not available ({type(exc).__name__}); document vector search is off.")
+                break
             if attempt == 11:
                 raise RuntimeError("Qdrant did not become ready") from last_error
             time.sleep(2)
@@ -188,6 +193,20 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Little Agent Lab API", lifespan=lifespan)
 app.include_router(datasets.router)
 app.include_router(agents.router)
+
+# Hosted demo (no gateway in front): the API itself requires a signed-in session or an API key.
+AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "false").strip().lower() in {"1", "true", "yes", "on"}
+PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/check"}
+
+
+@app.middleware("http")
+async def require_sign_in(request: Request, call_next):
+    if (not AUTH_REQUIRED or request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS
+            or request.url.path.startswith("/agents/hooks/")):
+        return await call_next(request)
+    if auth.valid_token(request.cookies.get(auth.COOKIE)) or agents.valid_api_key(request.headers.get("x-api-key")):
+        return await call_next(request)
+    return JSONResponse(status_code=401, content={"detail": "Sign in required."}, headers={"Cache-Control": "no-store"})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
