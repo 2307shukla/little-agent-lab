@@ -1611,6 +1611,7 @@ export default function Home() {
           <button type="button" className={view === "chat" ? "active" : ""} aria-current={view === "chat" ? "page" : undefined} onClick={() => setView("chat")}>💬 <span>Chat</span></button>
           <button type="button" className={view === "docs" ? "active" : ""} aria-current={view === "docs" ? "page" : undefined} onClick={() => setView("docs")}>📄 <span>Documents</span></button>
           <button type="button" className={view === "data" ? "active" : ""} aria-current={view === "data" ? "page" : undefined} onClick={() => setView("data")}>▦ <span>Data</span></button>
+          <a href="/agents" className="tab-link" title="Agents: builder, teams, workflows, playground">🤖 <span>Agents</span></a>
         </nav>
         <div className="topbar-actions">
         <button type="button" className="theme-button" onClick={() => void openStats()} title="Usage stats and workspace export" aria-label="Usage stats">📊</button>

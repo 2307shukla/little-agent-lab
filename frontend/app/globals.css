@@ -480,3 +480,7 @@ textarea.code-input{font-family:Consolas,'Cascadia Code',ui-monospace,monospace;
 .ideas-loading{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-top:8px}
 .spinner.small{width:12px;height:12px}
 @media(max-width:600px){.stat-tiles{grid-template-columns:repeat(2,1fr)}.stats-columns{grid-template-columns:1fr}}
+
+.view-tabs a.tab-link{border-radius:999px;padding:5px 12px;font:600 15px 'Segoe UI',Arial,sans-serif;color:var(--muted);text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+.view-tabs a.tab-link span{display:none}
+.view-tabs a.tab-link:hover{color:var(--ink)}

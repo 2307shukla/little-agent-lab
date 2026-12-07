@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, text
 from app import migrations, models  # noqa: F401
 from app.database import Base
 
-HEAD = "0009"
+HEAD = "0010"
 
 
 def fresh_engine(tmp_path, name):
@@ -52,6 +52,8 @@ def test_existing_database_is_adopted_without_losing_data(tmp_path):
         connection.execute(text("DROP TABLE document_tag_members"))
         connection.execute(text("DROP TABLE document_collections"))
         connection.execute(text("DROP TABLE document_tags"))
+        for table in ("agent_schedules", "agent_versions", "agent_runs", "workflows", "api_keys", "agents"):
+            connection.execute(text(f"DROP TABLE {table}"))
         connection.execute(text("INSERT INTO documents (id, filename, object_key, status, created_at) "
                                 "VALUES (1, 'kept.pdf', 'k.pdf', 'completed', '2026-01-01')"))
     message = migrations.migrate(engine)

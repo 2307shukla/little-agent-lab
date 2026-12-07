@@ -14,6 +14,7 @@ os.environ["MAX_UPLOAD_MB"] = "1"
 # Never download the real reranker model in unit tests; tests that need it use a fake.
 os.environ["RERANKER_ENABLED"] = "false"
 os.environ["MODEL_WARMUP"] = "false"  # no background calls to Ollama during tests
+os.environ["AGENT_SCHEDULER"] = "false"  # the scheduler thread is tested by calling it directly
 os.environ["RATE_LIMIT_PER_MINUTE"] = "0"  # safety tests enable it explicitly
 os.environ.pop("REDIS_URL", None)
 os.environ.pop("SPEECH_URL", None)

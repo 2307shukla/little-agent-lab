@@ -25,7 +25,7 @@ import pytesseract
 from sqlalchemy import or_, text, func
 from sqlalchemy.orm import Session
 
-from . import (auth, datasets, figures, general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
+from . import (agents, auth, datasets, figures, general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
                telegram, tracing, voice, webpage, websearch)
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, OLLAMA_FAST_MODEL, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, ollama_chat, plan_question, speed_info, stream_chat_tokens, warm_up)
@@ -168,6 +168,7 @@ async def lifespan(app: FastAPI):
     migrations.migrate()  # Alembic: creates or upgrades the schema, adopting older databases
     os.makedirs(storage_path, exist_ok=True)
     tracing.setup()
+    agents.start_scheduler()
     reranker.warm_up_in_background()
     voice.prepare_in_background()
     if os.getenv("MODEL_WARMUP", "true").strip().lower() in {"1", "true", "yes", "on"}:
@@ -186,6 +187,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Little Agent Lab API", lifespan=lifespan)
 app.include_router(datasets.router)
+app.include_router(agents.router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
@@ -210,6 +212,12 @@ NO_STORE = {"Cache-Control": "no-store"}
 def auth_check(request: Request):
     """Asked by the gateway before each request from the network: 200 = let it through."""
     if auth.valid_token(request.cookies.get(auth.COOKIE)):
+        return Response(status_code=200, headers=NO_STORE)
+    # SDK and integrations: a valid API key passes the gateway; its role is checked by each endpoint.
+    if agents.valid_api_key(request.headers.get("x-api-key")):
+        return Response(status_code=200, headers=NO_STORE)
+    # Webhook triggers authenticate with their own HMAC token inside the endpoint.
+    if request.headers.get("x-forwarded-uri", "").startswith("/agents/hooks/"):
         return Response(status_code=200, headers=NO_STORE)
     method = request.headers.get("x-forwarded-method", request.method)
     uri = request.headers.get("x-forwarded-uri", "/")

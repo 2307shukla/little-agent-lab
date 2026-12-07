@@ -12,7 +12,19 @@ Little Agent Lab is a private, local AI assistant for your documents and spreads
 - **Ask questions about CSV/Excel files.** The answers are computed by pandas code running in a locked-down sandbox.
 - **Optional extras:** voice (speak questions, hear answers), a web search fallback, and phone access over HTTPS with a login.
 
-See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.11.0).
+- **🤖 Agents platform (new in 1.12):** build custom agents and run them alone, as a team, as a parallel swarm or in a workflow.
+  - **Multi-agent orchestration:** a planner breaks the goal into steps, assigns agents, and each agent builds on the others' work.
+  - **Tool calling and plugins:** document search, knowledge graph, web search, calculator and a sandboxed Python interpreter, with per-agent tool permissions.
+  - **Reflection and self-correction:** every answer is reviewed and revised once if the reviewer finds problems.
+  - **Human in the loop:** a plan or any workflow step can wait for approval.
+  - **Workflow builder:** visual step editor, execution history, webhook triggers and scheduled agents.
+  - **Autonomous research mode:** sub-questions, sources from documents and the web, a cited report.
+  - **Playground and debugger, A/B prompt tests, benchmarks and a scorecard per agent.**
+  - **Monitoring and analytics:** runs, success rate, tokens, estimated cost, health.
+  - **Marketplace** of 8 agent templates, **versioning**, export/import, one-click deploy, a **knowledge graph** of your documents.
+  - **Role-based API keys** (viewer, editor, admin) and a Python **SDK** (`sdk/little_agent_lab.py`).
+
+See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.12.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
