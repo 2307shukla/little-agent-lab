@@ -105,6 +105,9 @@ def ollama_chat(messages: list[dict], *, model: str, stream: bool, tools: list |
                               response_format=response_format)
         except requests.RequestException as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            body = getattr(getattr(exc, "response", None), "text", "") or ""
+            # The provider's reason (bad key, unknown model, region not supported) is only logged.
+            print(f"Cloud model error {status}: {body[:300]}")
             hint = (" The free limit may be used up; wait a minute." if status == 429 else
                     " Check LLM_API_KEY." if status in (401, 403) else "")
             raise AssistantError(f"The cloud model service did not answer ({status or type(exc).__name__}).{hint}") from exc
