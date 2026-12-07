@@ -12,10 +12,10 @@ def normalise_url(url: str) -> tuple[str, dict]:
     """Accept hosted Postgres URLs as given by Neon/Render (postgresql://...?sslmode=require):
     use the pg8000 driver and turn libpq-only options into pg8000's TLS setting."""
     parts = urlsplit(url)
+    if not parts.scheme.startswith("postgres"):
+        return url, {}  # e.g. SQLite in tests: leave untouched
     if parts.scheme in {"postgres", "postgresql"}:
         parts = parts._replace(scheme="postgresql+pg8000")
-    if not parts.scheme.startswith("postgresql"):
-        return urlunsplit(parts), {}
     query = dict(parse_qsl(parts.query))
     needs_tls = query.pop("sslmode", "") in {"require", "verify-ca", "verify-full"}
     query.pop("channel_binding", None)
