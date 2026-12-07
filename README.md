@@ -31,10 +31,10 @@ Everything runs on your machine: Ollama on Windows, and the rest in Docker. Noth
 ## Hosted demo (Render)
 
 The full app runs on your machine. A smaller **hosted demo** (chat and the Agents platform) can run on
-Render's free plan with a hosted model (Groq) and Neon Postgres; document upload, voice and the Python
+Render's free plan with a hosted model (Google Gemini) and Neon Postgres; document upload, voice and the Python
 sandbox stay local-only.
 
-1. Create a free Neon database and a free Groq API key.
+1. Create a free Neon database and a free Google AI Studio API key (aistudio.google.com/apikey).
 2. Make a bcrypt hash of the demo password (with the local stack running):
    `docker compose exec api python -c "import bcrypt,getpass;print(bcrypt.hashpw(getpass.getpass().encode(),bcrypt.gensalt()).decode())"`
 3. In Render, **New → Blueprint**, pick this repository (it reads `render.yaml`), and fill in `DATABASE_URL`,

@@ -1,6 +1,6 @@
 # Render blueprint for the hosted demo of Little Agent Lab (free plan).
 # Two services: the API (FastAPI) and the website (Next.js), which forwards /api to the API.
-# The demo answers with a hosted model (Groq) and stores data in Neon Postgres. Document upload
+# The demo answers with a hosted model (Google Gemini) and stores data in Neon Postgres. Document upload
 # (OCR + vector search), voice and the Python sandbox need the local stack and are off here.
 services:
   - type: web
@@ -16,14 +16,16 @@ services:
         sync: false
       - key: LLM_PROVIDER
         value: openai
-      - key: LLM_BASE_URL
-        value: https://api.groq.com/openai/v1
-      - key: LLM_API_KEY           # Groq API key (gsk_...)
+      - key: LLM_BASE_URL          # Google Gemini, OpenAI-compatible endpoint
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: LLM_API_KEY           # Google AI Studio API key (free: aistudio.google.com/apikey)
         sync: false
-      - key: CLOUD_MODEL
-        value: openai/gpt-oss-120b
+      - key: CLOUD_MODEL           # free tier: 500 requests a day
+        value: gemini-3.5-flash-lite
       - key: CLOUD_CODE_MODEL
-        value: openai/gpt-oss-120b
+        value: gemini-3.5-flash-lite
+      - key: CLOUD_VISION_MODEL
+        value: gemini-3.5-flash-lite
       - key: AUTH_REQUIRED
         value: "true"
       - key: LAN_USER
