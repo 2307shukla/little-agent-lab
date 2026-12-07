@@ -1,0 +1,54 @@
+# Render blueprint for the hosted demo of Little Agent Lab (free plan).
+# Two services: the API (FastAPI) and the website (Next.js), which forwards /api to the API.
+# The demo answers with a hosted model (Groq) and stores data in Neon Postgres. Document upload
+# (OCR + vector search), voice and the Python sandbox need the local stack and are off here.
+services:
+  - type: web
+    name: little-agent-lab-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL          # Neon connection string (postgresql://...?sslmode=require)
+        sync: false
+      - key: LLM_PROVIDER
+        value: openai
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_API_KEY           # Groq API key (gsk_...)
+        sync: false
+      - key: CLOUD_MODEL
+        value: openai/gpt-oss-120b
+      - key: CLOUD_CODE_MODEL
+        value: openai/gpt-oss-120b
+      - key: AUTH_REQUIRED
+        value: "true"
+      - key: LAN_USER
+        value: demo
+      - key: LAN_PASSWORD_HASH     # bcrypt hash of the demo password (see README)
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: AGENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: QDRANT_REQUIRED
+        value: "false"
+      - key: MODEL_WARMUP
+        value: "false"
+      - key: RERANKER_ENABLED
+        value: "false"
+      - key: STORAGE_DIR
+        value: /tmp/uploads
+  - type: web
+    name: little-agent-lab-web
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    envVars:
+      - key: API_PROXY_URL         # the API service's URL, e.g. https://little-agent-lab-api.onrender.com
+        sync: false

@@ -28,6 +28,19 @@ See [CHANGELOG.md](CHANGELOG.md) for what's in each version (current: 1.12.0).
 
 Everything runs on your machine: Ollama on Windows, and the rest in Docker. Nothing leaves your machine unless you turn on web search.
 
+## Hosted demo (Render)
+
+The full app runs on your machine. A smaller **hosted demo** (chat and the Agents platform) can run on
+Render's free plan with a hosted model (Groq) and Neon Postgres; document upload, voice and the Python
+sandbox stay local-only.
+
+1. Create a free Neon database and a free Groq API key.
+2. Make a bcrypt hash of the demo password (with the local stack running):
+   `docker compose exec api python -c "import bcrypt,getpass;print(bcrypt.hashpw(getpass.getpass().encode(),bcrypt.gensalt()).decode())"`
+3. In Render, **New → Blueprint**, pick this repository (it reads `render.yaml`), and fill in `DATABASE_URL`,
+   `LLM_API_KEY` and `LAN_PASSWORD_HASH`. After the API is live, set the website's `API_PROXY_URL` to the API's URL
+   and redeploy the website.
+
 ## Requirements
 
 - Docker Desktop with Compose

@@ -3,6 +3,16 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.12.1] - 2026-12-07
+
+Hosted demo on Render (chat and the Agents platform), without changing the local setup.
+
+### Added
+- `render.yaml` blueprint: an API service and a website that forwards `/api`, `/login` and `/logout` to it.
+- `AUTH_REQUIRED=true` makes the API itself require a signed-in session or an API key (no gateway in front).
+- Neon/Render Postgres URLs (`postgresql://...?sslmode=require`) work as given.
+- `QDRANT_REQUIRED=false` lets the API start without Qdrant; document vector search is then off.
+
 ## [1.12.0] - 2026-12-07
 
 Agents platform: build custom agents and run them alone, in teams, in swarms or in workflows, with
