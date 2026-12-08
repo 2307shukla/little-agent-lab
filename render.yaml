@@ -1,4 +1,4 @@
-# Render blueprint for the hosted demo of Little Agent Lab (free plan).
+﻿# Render blueprint for the hosted demo of Little Agent Lab (free plan).
 # Two services: the API (FastAPI) and the website (Next.js), which forwards /api to the API.
 # The demo answers with a hosted model (Google Gemini) and stores data in Neon Postgres. Document upload
 # (OCR + vector search), voice and the Python sandbox need the local stack and are off here.
@@ -7,7 +7,7 @@ services:
     name: little-agent-lab-api
     runtime: docker
     plan: free
-    region: singapore
+    region: oregon
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
@@ -50,7 +50,7 @@ services:
     name: little-agent-lab-web
     runtime: docker
     plan: free
-    region: singapore
+    region: oregon
     dockerfilePath: ./frontend/Dockerfile
     dockerContext: ./frontend
     envVars:
