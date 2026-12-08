@@ -278,6 +278,50 @@ def test_messages_go_to_just_chat_and_the_chat_continues(bot):
 def test_long_replies_are_split():
     parts = telegram.split_reply(("line\n" * 2000).strip())
     assert len(parts) == 3 and all(len(p) <= telegram.MAX_REPLY for p in parts)
+    assert "".join(p.rstrip("\n") for p in parts).replace("\n", "") == ("line" * 2000)
+
+
+def test_split_reply_handles_empty_and_unbroken_text():
+    assert telegram.split_reply("   ") == ["(empty answer)"]
+    one_long_word = "x" * (telegram.MAX_REPLY * 2 + 5)                 # no newline to break on
+    parts = telegram.split_reply(one_long_word)
+    assert all(len(p) <= telegram.MAX_REPLY for p in parts) and "".join(parts) == one_long_word
+
+
+def test_edited_messages_are_answered_like_new_ones(bot):
+    sent, asked = bot
+    telegram.handle_update({"edited_message": {"chat": {"id": 42}, "text": "fix the typo"}})
+    assert asked and asked[-1]["question"] == "fix the typo"
+
+
+def test_updates_without_a_chat_are_ignored(bot):
+    sent, asked = bot
+    telegram.handle_update({})                                        # e.g. a poll or channel-post update
+    telegram.handle_update({"message": {"text": "no chat here"}})
+    assert sent == [] and asked == []
+
+
+def test_web_toggle_is_remembered_in_the_chat(bot):
+    sent, asked = bot
+    telegram.handle_update({"message": {"chat": {"id": 42}, "text": "/web"}})
+    assert "Web search on" in sent[-1][1]["text"]
+    telegram.handle_update({"message": {"chat": {"id": 42}, "text": "any question"}})
+    assert asked[-1]["web"] is True
+
+
+def test_state_is_persisted_atomically_and_survives_a_corrupt_file(monkeypatch, tmp_path):
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(telegram, "STATE_FILE", str(state_file))
+
+    telegram.save_state({"offset": 5, "chats": {"42": {"session_id": "s1", "code": True, "web": False}}})
+    assert not (tmp_path / "state.json.tmp").exists()                 # the temp file was renamed, not left behind
+    assert telegram.load_state()["chats"]["42"]["code"] is True
+
+    state_file.write_text("{ this is not json", encoding="utf-8")     # a half-written or clobbered file
+    assert telegram.load_state() == {}                                # load falls back instead of crashing
+
+    fresh = telegram.chat_state({}, "99")
+    assert fresh == {"session_id": None, "code": False, "web": False}
 
 
 def test_webhook_needs_the_secret(client, monkeypatch):

@@ -29,9 +29,9 @@ jobs:
             requirements-dev.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
-      - name: Run tests
+      - name: Run tests with coverage
         # Unit tests use SQLite and fake Ollama, Qdrant, Redis and the sandbox.
-        run: python -m pytest -q tests
+        run: python -m pytest -q --cov=app --cov-report=term-missing --cov-fail-under=80 tests
 
   sandbox:
     name: Sandbox tests

@@ -1,0 +1,44 @@
+# Keep dependencies and GitHub Actions up to date. Updates are grouped so a routine
+# bump is one PR per ecosystem, not dozens. Security updates are always raised separately.
+version: 2
+updates:
+  # Python API and worker
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Next.js frontend
+  - package-ecosystem: npm
+    directory: "/frontend"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      frontend:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Workflow actions (checkout, setup-python, codeql, ...)
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images for the API, frontend, sandbox and backup tool
+  - package-ecosystem: docker
+    directories:
+      - "/"
+      - "/frontend"
+      - "/sandbox"
+      - "/tools/backup"
+    schedule:
+      interval: weekly
