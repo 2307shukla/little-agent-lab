@@ -131,15 +131,29 @@ CHECKS = {
 }
 
 
+# Hosted demo (Render): these run only in the local stack, so they are "off", not "down".
+LOCAL_ONLY = {"ollama", "vectors", "redis", "worker", "sandbox", "voice"}
+
+
+def hosted_demo() -> bool:
+    return os.getenv("HOSTED_DEMO", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def system_status(backups: dict | None = None) -> dict:
-    with ThreadPoolExecutor(max_workers=len(CHECKS)) as pool:
-        futures = {name: pool.submit(check) for name, check in CHECKS.items()}
+    hosted = hosted_demo()
+    checks = {n: c for n, c in CHECKS.items() if not (hosted and n in LOCAL_ONLY)}
+    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        futures = {name: pool.submit(check) for name, check in checks.items()}
         services = {}
         for name, future in futures.items():
             try:
                 services[name] = future.result(timeout=4)
             except Exception:
                 services[name] = result("down", "Status check failed.")
+    if hosted:
+        for name in LOCAL_ONLY:
+            services[name] = result("off", "Not part of the hosted demo (local install only).")
+        backups = None
     if backups is not None:
         if not backups.get("configured"):
             services["backups"] = result("warn", "No backups yet. Run .\\scripts\\backup.ps1")

@@ -1777,12 +1777,13 @@ export default function Home() {
           )}
           <div className="print-title" aria-hidden="true">
             <strong>{sessions.find((s) => s.session_id === sessionId)?.title ?? "Chat"}</strong>
-            <span>Little Agent Lab · printed {new Date().toLocaleString()}</span>
+            {/* The time differs between the pre-built page and the browser: don't let React compare it. */}
+            <span suppressHydrationWarning>Little Agent Lab · printed {new Date().toLocaleString()}</span>
           </div>
           <div className="thread" aria-live="polite" onScroll={onThreadScroll}>
             {messages.length === 0 && chatScope === "general" && (
               <div className="welcome">
-                <p className="welcome-greeting">{greeting()}</p>
+                <p className="welcome-greeting" suppressHydrationWarning>{greeting()}</p>
                 <h3>What can I help with?</h3>
                 <p className="welcome-context">
                   {chatSheet ? `Questions go to ${chatSheet.filename}: answered by code run on it.`
