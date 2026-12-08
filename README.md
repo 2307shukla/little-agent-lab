@@ -43,6 +43,31 @@ sandbox stay local-only.
    `LLM_API_KEY` and `LAN_PASSWORD_HASH`. It is **one Python service** (`Dockerfile.render`): the website is built to
    static files and FastAPI serves it, with the API under `/api`.
 
+## Enterprise platform (Platform page)
+
+Open **🏢 Platform** in the top bar (or `/platform`). Everything is also an API under `/platform` (see `/docs`).
+
+- **Dashboards**: enterprise overview, compliance, production readiness, agent health, observability (latency, tokens, cost per day and per agent), run tracing, error tracking, API usage, 30-day usage forecast, workflow analytics, conversation insights, scheduled jobs.
+- **Agents**: workspaces, lifecycle (draft → testing → staging → production → retired; production needs a certification), ratings, cloning, read-only share links, certification test suites, background runs, live streaming, agent inbox, cross-agent messages (`message_agent` tool), long-term memory and its graph, fine-tuning (few-shot, JSONL export or a provider job), multi-agent negotiation.
+- **Visual workflow builder**: drag-and-drop steps, human-approval steps, versions with restore, export to LangGraph or CrewAI; import CrewAI `agents.yaml`.
+- **Tools**: custom tool builder (HTTP, template, sandboxed Python), tool marketplace, Python plugins (`PLUGINS_DIR`), connectors for REST APIs, databases (read-only), GitHub, Slack, Teams, Gmail and any MCP server. Secrets are only ever environment-variable names.
+- **Knowledge**: knowledge bases built by a website crawler with auto sync, hybrid search (BM25 + fuzzy, fused), Graph RAG, knowledge graph explorer, Qdrant collection management.
+- **Models**: any OpenAI-compatible provider, a routing engine with fallbacks, semantic cache, prompt versions and A/B tests, evaluation sets, experiments, leaderboard.
+- **Multi-modal and autonomous modes**: image understanding, image generation, audio analysis; research, code review (diff or GitHub PR), debugging, data analysis.
+- **Governance**: blocked tools, human approval for risky tools, PII redaction, prompt-injection guard, security scan, secrets view, audit log, feature flags, event rules, signed outgoing webhooks, notifications, live presence.
+- **Admin**: backup and restore, disaster-recovery runbook, white-label branding, OIDC single sign-on (`SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`, `SSO_ALLOWED_DOMAINS`).
+
+Developer access:
+
+```bash
+# OpenAI-compatible: any OpenAI SDK works; model "agent:<id>" runs an agent
+curl -X POST $LAL_URL/v1/chat/completions -H "Authorization: Bearer $LAL_API_KEY"   -H "Content-Type: application/json" -d '{"model":"agent:1","messages":[{"role":"user","content":"hi"}]}'
+python sdk/lal_cli.py agents          # CLI (LAL_URL, LAL_API_KEY)
+```
+
+TypeScript SDK: `sdk/little-agent-lab.ts`. MCP server: `POST /platform/mcp` (your agents become MCP tools).
+Kubernetes: `kubectl apply -k k8s/` (Deployment, Service, Ingress with SSE settings, autoscaler).
+
 ## Requirements
 
 - Docker Desktop with Compose

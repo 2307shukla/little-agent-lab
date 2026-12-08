@@ -87,7 +87,10 @@ def _hash(key: str) -> str:
 
 def require(role: str):
     """Role-based access control. No key = the owner of this workspace (already signed in)."""
-    def dependency(x_api_key: str | None = Header(default=None), db: Session = Depends(get_db)) -> str:
+    def dependency(x_api_key: str | None = Header(default=None), authorization: str | None = Header(default=None),
+                   db: Session = Depends(get_db)) -> str:
+        if not x_api_key and authorization and authorization.lower().startswith("bearer "):
+            x_api_key = authorization[7:].strip()  # same key, sent the OpenAI way
         if not x_api_key:
             return "owner"
         key = db.query(models.ApiKey).filter(models.ApiKey.key_hash == _hash(x_api_key),

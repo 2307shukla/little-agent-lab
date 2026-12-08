@@ -1,0 +1,41 @@
+# Little Agent Lab on Kubernetes: one container serves the API and the website (Dockerfile.render).
+# Build and push:  docker build -f Dockerfile.render -t <registry>/little-agent-lab:1.13.0 . && docker push ...
+# Secrets (never commit values):
+#   kubectl -n little-agent-lab create secret generic lal-secrets \
+#     --from-literal=DATABASE_URL=... --from-literal=LLM_API_KEY=... --from-literal=AUTH_SECRET=... --from-literal=AUTH_PASSWORD=...
+# Apply:  kubectl apply -k k8s/
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: little-agent-lab
+  labels: {app: little-agent-lab}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: little-agent-lab}
+  template:
+    metadata:
+      labels: {app: little-agent-lab}
+    spec:
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: app
+          image: ghcr.io/your-org/little-agent-lab:1.13.0
+          ports: [{containerPort: 8000, name: http}]
+          envFrom:
+            - configMapRef: {name: lal-config}
+            - secretRef: {name: lal-secrets}
+          env:
+            - {name: PORT, value: "8000"}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}

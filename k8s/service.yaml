@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: little-agent-lab
+spec:
+  selector: {app: little-agent-lab}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: little-agent-lab
+  annotations:
+    # Server-Sent Events (live updates, streaming runs) need buffering off.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: agents.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: little-agent-lab, port: {name: http}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: little-agent-lab
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: little-agent-lab}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
