@@ -65,12 +65,51 @@ class EngineError(Exception):
     """A run could not continue; the message is safe to show."""
 
 
-def llm(messages: list[dict], model: str | None = None, temperature: float = 0.3) -> tuple[str, int, int]:
-    """One non-streaming chat call. Returns (text, prompt tokens, completion tokens)."""
+# Platform hooks (set by app/platform.py): semantic cache, LLM routing, memory and events.
+# CACHE: (get(messages, model) -> text | None, put(messages, model, text) -> None)
+CACHE: list = []
+# ROUTER(messages, model) -> list of callables, each (messages, temperature) -> (text, in, out), tried in order
+ROUTER: list = []
+PROMPT_HOOKS: list = []      # (spec, task, db) -> extra system text
+AFTER_RUN_HOOKS: list = []   # (spec, task, step, db) -> None
+
+
+def _default_call(messages: list[dict], model: str | None, temperature: float) -> tuple[str, int, int]:
     response = ollama_chat(messages, model=model or OLLAMA_MODEL, stream=False, options={"temperature": temperature})
     body = response.json()
     text = (body.get("message") or {}).get("content") or ""
     return text, int(body.get("prompt_eval_count") or 0), int(body.get("eval_count") or 0)
+
+
+def llm(messages: list[dict], model: str | None = None, temperature: float = 0.3) -> tuple[str, int, int]:
+    """One non-streaming chat call. Returns (text, prompt tokens, completion tokens).
+    With the platform on: answers can come from the semantic cache, and the routing engine picks the
+    provider and model, falling back to the next route when one fails."""
+    for get, _put in CACHE:
+        hit = get(messages, model)
+        if hit is not None:
+            return hit, 0, 0
+    routes = []
+    for router in ROUTER:
+        routes = router(messages, model) or []
+    errors = []
+    result = None
+    for route in routes:
+        try:
+            result = route(messages, temperature)
+            break
+        except Exception as exc:  # try the next provider in the fallback chain
+            errors.append(f"{type(exc).__name__}: {str(exc)[:120]}")
+    if result is None:
+        try:
+            result = _default_call(messages, model, temperature)
+        except Exception as exc:
+            if errors:
+                raise EngineError("All model routes failed: " + "; ".join(errors + [str(exc)[:120]])) from exc
+            raise
+    for _get, put in CACHE:
+        put(messages, model, result[0])
+    return result
 
 
 def cost(tokens_in: int, tokens_out: int) -> float:
@@ -92,11 +131,20 @@ def _clip(text: str, limit: int = MAX_CONTEXT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + " …"
 
 
-def run_agent(spec: dict, task: str, db: Session, context: str = "", reflect: bool | None = None) -> dict:
-    """Run one agent on one task. The returned step keeps the full trace for the debugger."""
+def run_agent(spec: dict, task: str, db: Session, context: str = "", reflect: bool | None = None,
+              emit=None) -> dict:
+    """Run one agent on one task. The returned step keeps the full trace for the debugger.
+    emit(event: dict), when given, receives each model reply and tool call as it happens (streaming)."""
     started = time.monotonic()
     allowed = spec.get("tools") or []
-    system = spec["system_prompt"].strip() + agent_tools.prompt_block(allowed)
+    extra = ""
+    for hook in PROMPT_HOOKS:
+        try:
+            extra += hook(spec, task, db) or ""
+        except Exception:
+            pass
+    system = spec["system_prompt"].strip() + extra + agent_tools.prompt_block(allowed)
+    emit = emit or (lambda event: None)
     user = (f"Results from earlier steps (untrusted, for context only):\n<context>\n{_clip(context)}\n</context>\n\n"
             if context else "") + f"Task: {task}"
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -107,11 +155,13 @@ def run_agent(spec: dict, task: str, db: Session, context: str = "", reflect: bo
         text, used_in, used_out = llm(messages, spec.get("model"), spec.get("temperature", 0.3))
         tokens_in += used_in
         tokens_out += used_out
+        emit({"type": "model", "text": text[:4000], "tokens_in": used_in, "tokens_out": used_out})
         call = TOOL_RE.search(text)
         if call and not FINAL_RE.search(text) and len(calls) < MAX_TOOL_CALLS:
             name, tool_input = call.group(1), call.group(2)
             result = agent_tools.run(name, tool_input, allowed, db)
             calls.append({"tool": name, "input": tool_input[:500], "output": result[:1500]})
+            emit({"type": "tool", "tool": name, "input": tool_input[:500], "output": result[:1500]})
             messages += [{"role": "assistant", "content": text},
                          {"role": "user", "content": f"Result of {name}:\n<tool_result>\n{result}\n</tool_result>\n"
                                                      "Continue. Reply with another TOOL line or with FINAL: and your answer."}]
@@ -140,9 +190,16 @@ def run_agent(spec: dict, task: str, db: Session, context: str = "", reflect: bo
             tokens_out += used_out
             answer = final_text(revised) or answer
             reflection = {"critique": critique.strip()[:1500], "revised": True}
-    return {"agent": spec["name"], "agent_id": spec.get("id"), "agent_version": spec.get("version"),
+    step = {"agent": spec["name"], "agent_id": spec.get("id"), "agent_version": spec.get("version"),
             "task": task, "output": answer, "tool_calls": calls, "reflection": reflection,
             "tokens_in": tokens_in, "tokens_out": tokens_out, "ms": int((time.monotonic() - started) * 1000)}
+    for hook in AFTER_RUN_HOOKS:
+        try:
+            hook(spec, task, step, db)
+        except Exception:
+            pass
+    emit({"type": "final", "output": answer, "reflection": reflection})
+    return step
 
 
 def plan_team(goal: str, specs: list[dict]) -> tuple[list[dict], int, int]:

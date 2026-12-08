@@ -25,7 +25,7 @@ import pytesseract
 from sqlalchemy import or_, text, func
 from sqlalchemy.orm import Session
 
-from . import (agents, auth, datasets, figures, frontend,general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
+from . import (agents, auth, datasets, figures, frontend, general, insights, migrations, models, pastchats, platform, reranker, safety, sheets, status,
                telegram, tracing, voice, webpage, websearch)
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, OLLAMA_FAST_MODEL, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, ollama_chat, plan_question, speed_info, stream_chat_tokens, warm_up)
@@ -193,18 +193,26 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Little Agent Lab API", lifespan=lifespan)
 app.include_router(datasets.router)
 app.include_router(agents.router)
+platform.install(app)  # enterprise platform: /platform, /v1 (OpenAI-compatible), /auth/sso, engine hooks
 
 # Hosted demo (no gateway in front): the API itself requires a signed-in session or an API key.
 AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "false").strip().lower() in {"1", "true", "yes", "on"}
-PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/check"}
+PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/check", "/platform/branding"}
+PUBLIC_PREFIXES = ("/agents/hooks/", "/platform/shared/", "/auth/sso/")
+
+
+def bearer_key(request: Request) -> str | None:
+    value = request.headers.get("authorization", "")
+    return value[7:].strip() if value.lower().startswith("bearer ") else None
 
 
 @app.middleware("http")
 async def require_sign_in(request: Request, call_next):
     if (not AUTH_REQUIRED or request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS
-            or request.url.path.startswith("/agents/hooks/")):
+            or request.url.path.startswith(PUBLIC_PREFIXES)):
         return await call_next(request)
-    if auth.valid_token(request.cookies.get(auth.COOKIE)) or agents.valid_api_key(request.headers.get("x-api-key")):
+    if (auth.valid_token(request.cookies.get(auth.COOKIE)) or agents.valid_api_key(request.headers.get("x-api-key"))
+            or agents.valid_api_key(bearer_key(request))):
         return await call_next(request)
     return JSONResponse(status_code=401, content={"detail": "Sign in required."}, headers={"Cache-Control": "no-store"})
 app.add_middleware(

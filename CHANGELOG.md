@@ -3,6 +3,21 @@
 All notable changes to Little Agent Lab. Versions follow [Semantic Versioning](https://semver.org).
 The version is shown in the app's footer and returned by `GET /health` and `GET /status`.
 
+## [1.13.0] - 2026-12-08
+
+Enterprise agent platform: everything under `/platform`, an OpenAI-compatible `/v1` API, SSO, and a Platform page.
+
+### Added
+- Dashboards: enterprise overview, compliance, production readiness, agent health, observability (performance, cost, tokens), tracing, error tracking, API usage, usage forecasting, workflow analytics, conversation insights, scheduled jobs.
+- Governance: blocked tools, human approval for risky tools, PII redaction, prompt-injection guard, security scanning, secrets view (environment variable names only), audit log, role-based keys (also as `Authorization: Bearer`).
+- Agents: workspaces, lifecycle (draft to retired), ratings, cloning, share links, certification, background runs, streaming (SSE), inbox, cross-agent hub (`message_agent`), long-term memory with visualization, fine-tuning (few-shot, JSONL export, provider job), multi-agent negotiation.
+- Tools: custom tool builder (HTTP, template, Python), tool marketplace, connectors (REST, database, GitHub, Slack, Teams, Gmail, MCP client), plugin directory (`PLUGINS_DIR`).
+- Knowledge: knowledge bases with a website crawler and auto sync, hybrid search, Graph RAG, knowledge graph explorer, vector DB (Qdrant) management.
+- Models: custom OpenAI-compatible providers, routing engine with fallback, semantic cache, prompt versions and A/B tests, evaluation sets, experiments and leaderboard.
+- Multi-modal: image understanding, image generation, audio analysis; autonomous code review, debugging and data analysis.
+- Integration: OpenAI-compatible `/v1/chat/completions` (agents as `agent:<id>`), MCP server at `/platform/mcp`, OIDC single sign-on, LangGraph and CrewAI export, CrewAI import, TypeScript SDK, CLI, Kubernetes manifests.
+- Operations: feature flags, event rules, signed outgoing webhooks, realtime events and presence, notification center, workflow versions with restore, backup and restore, disaster recovery runbook, white-label branding.
+
 ## [1.12.1] - 2026-12-07
 
 Hosted demo on Render (chat and the Agents platform), without changing the local setup.
