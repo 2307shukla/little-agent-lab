@@ -5,3 +5,6 @@ __pycache__
 .env
 data
 .git
+frontend/node_modules
+frontend/.next
+frontend/out

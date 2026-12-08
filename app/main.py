@@ -25,7 +25,7 @@ import pytesseract
 from sqlalchemy import or_, text, func
 from sqlalchemy.orm import Session
 
-from . import (agents, auth, datasets, figures, general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
+from . import (agents, auth, datasets, figures, frontend,general, insights, migrations, models, pastchats, reranker, safety, sheets, status,
                telegram, tracing, voice, webpage, websearch)
 from .assistant import (HISTORY_MESSAGES, META_QUESTION_RE, OLLAMA_FAST_MODEL, AssistantError, Plan, ReasoningSplitter,
                         build_answer_messages, ollama_chat, plan_question, speed_info, stream_chat_tokens, warm_up)
@@ -214,6 +214,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
+frontend.install(app)  # hosted demo: the website is served from here too (FRONTEND_DIR)
 
 def get_db():
     db = SessionLocal()

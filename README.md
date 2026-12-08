@@ -40,8 +40,8 @@ sandbox stay local-only.
 2. Make a bcrypt hash of the demo password (with the local stack running):
    `docker compose exec api python -c "import bcrypt,getpass;print(bcrypt.hashpw(getpass.getpass().encode(),bcrypt.gensalt()).decode())"`
 3. In Render, **New → Blueprint**, pick this repository (it reads `render.yaml`), and fill in `DATABASE_URL`,
-   `LLM_API_KEY` and `LAN_PASSWORD_HASH`. After the API is live, set the website's `API_PROXY_URL` to the API's URL
-   and redeploy the website.
+   `LLM_API_KEY` and `LAN_PASSWORD_HASH`. It is **one Python service** (`Dockerfile.render`): the website is built to
+   static files and FastAPI serves it, with the API under `/api`.
 
 ## Requirements
 

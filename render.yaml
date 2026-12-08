@@ -1,14 +1,14 @@
 # Render blueprint for the hosted demo of Little Agent Lab (free plan).
-# Two services: the API (FastAPI) and the website (Next.js), which forwards /api to the API.
+# One Python service: FastAPI serves the API (under /api) and the website (built to static files).
 # The demo answers with a hosted model (Google Gemini) and stores data in Neon Postgres. Document upload
 # (OCR + vector search), voice and the Python sandbox need the local stack and are off here.
 services:
   - type: web
-    name: little-agent-lab-api
+    name: little-agent-lab-web
     runtime: docker
     plan: free
     region: oregon
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./Dockerfile.render
     dockerContext: .
     healthCheckPath: /health
     envVars:
@@ -46,13 +46,3 @@ services:
         value: "false"
       - key: STORAGE_DIR
         value: /tmp/uploads
-  - type: web
-    name: little-agent-lab-web
-    runtime: docker
-    plan: free
-    region: oregon
-    dockerfilePath: ./frontend/Dockerfile
-    dockerContext: ./frontend
-    envVars:
-      - key: API_PROXY_URL         # the API service's URL, e.g. https://little-agent-lab-api.onrender.com
-        sync: false
