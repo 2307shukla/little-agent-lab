@@ -38,6 +38,8 @@ services:
         generateValue: true
       - key: AGENT_WEBHOOK_SECRET
         generateValue: true
+      - key: HOSTED_DEMO           # status bar: local-only services show as off, not down
+        value: "true"
       - key: QDRANT_REQUIRED
         value: "false"
       - key: MODEL_WARMUP

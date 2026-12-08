@@ -27,3 +27,15 @@ def test_sign_in_is_required_when_enabled(client, monkeypatch):
     key = client.post("/agents/api-keys", json={"name": "ci", "role": "viewer"}, cookies={auth.COOKIE: "good"}).json()["key"]
     assert client.get("/agents", headers={"X-API-Key": key}).status_code == 200
     assert agents.valid_api_key(key)
+
+
+def test_hosted_demo_status_marks_local_services_off(monkeypatch):
+    from app import status
+    monkeypatch.setenv("HOSTED_DEMO", "true")
+    monkeypatch.setattr(status, "CHECKS", {**status.CHECKS, **{n: (lambda: status.result("down", "x")) for n in status.LOCAL_ONLY},
+                                           "database": lambda: status.result("ok", "db"), "reranker": lambda: status.result("off", ""),
+                                           "web": lambda: status.result("off", "")})
+    data = status.system_status({"configured": False})
+    assert data["overall"] == "ok"
+    assert all(data["services"][n]["state"] == "off" for n in status.LOCAL_ONLY)
+    assert "backups" not in data["services"]
