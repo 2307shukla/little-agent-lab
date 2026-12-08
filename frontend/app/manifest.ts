@@ -1,5 +1,7 @@
 import type { MetadataRoute } from "next";
 
+export const dynamic = "force-static"; // also works as a plain file in the static export
+
 // Lets phones install the app ("Add to Home screen"): own icon, full screen, no browser bar.
 export default function manifest(): MetadataRoute.Manifest {
   return {
